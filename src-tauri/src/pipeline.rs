@@ -12,7 +12,7 @@ use crate::processing_mode;
 #[cfg(target_os = "macos")]
 use crate::pricing;
 use crate::rewrite::apple_fm;
-use crate::rewrite::{alibaba, gemini, groq, local_cleanup, openai, prompt, RewriteOutcome};
+use crate::rewrite::{alibaba, cerebras, gemini, groq, local_cleanup, openai, prompt, RewriteOutcome};
 use crate::transcribe::local::download::parakeet_spec_for;
 use crate::state::{AppState, STATE_IDLE, STATE_PROCESSING};
 use crate::transcribe::api::{self as speech_api, SpeechApiSettings};
@@ -173,6 +173,7 @@ async fn run_inner(
         openai_api_key,
         gemini_api_key,
         groq_api_key,
+        cerebras_api_key,
         alibaba_api_key,
         alibaba_base_url,
         rewrite_provider,
@@ -214,6 +215,7 @@ async fn run_inner(
         let openai_api_key = settings::get(&db, "speech_openai_api_key").unwrap_or_default();
         let gemini_api_key = settings::get(&db, "gemini_api_key").unwrap_or_default();
         let groq_api_key = settings::get(&db, "groq_api_key").unwrap_or_default();
+        let cerebras_api_key = settings::get(&db, "cerebras_api_key").unwrap_or_default();
         let alibaba_api_key = settings::get(&db, "alibaba_api_key").unwrap_or_default();
         let alibaba_base_url = settings::get(&db, "alibaba_base_url")
             .unwrap_or_else(|_| "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into());
@@ -240,6 +242,7 @@ async fn run_inner(
             openai_api_key,
             gemini_api_key,
             groq_api_key,
+            cerebras_api_key,
             alibaba_api_key,
             alibaba_base_url,
             rewrite_provider,
@@ -399,6 +402,51 @@ async fn run_inner(
                             "Groq rewrite timed out after {} seconds.",
                             API_REWRITE_TIMEOUT_SECONDS
                         )));
+                    }
+                }
+            }
+        }
+        "Cerebras" => {
+            if cerebras_api_key.trim().is_empty() {
+                emit_missing_rewrite_key(
+                    app,
+                    "Cerebras rewrite is selected, but no API key is configured. Using raw transcription.",
+                );
+                (RewriteOutcome::local(raw_text.clone()), "raw-transcription".to_string())
+            } else {
+                match timeout(
+                    Duration::from_secs(API_REWRITE_TIMEOUT_SECONDS),
+                    cerebras::rewrite(
+                        &state.http_client,
+                        &cerebras_api_key,
+                        &rewrite_model,
+                        &system_prompt,
+                        &user_message,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(outcome)) => {
+                        ensure_run_current(state, run_id)?;
+                        log::info!(
+                            "Cerebras rewrite completed in {:.2}s",
+                            rewrite_started_at.elapsed().as_secs_f64()
+                        );
+                        (outcome, rewrite_model.clone())
+                    }
+                    Ok(Err(error)) => {
+                        ensure_run_current(state, run_id)?;
+                        log::error!("Cerebras rewrite failed, falling back to raw text: {}", error);
+                        let _ = app.emit("rewrite-error", error.to_string());
+                        (RewriteOutcome::local(raw_text.clone()), "raw-transcription".to_string())
+                    }
+                    Err(_) => {
+                        ensure_run_current(state, run_id)?;
+                        let _ = app.emit("rewrite-error", format!(
+                            "Cerebras rewrite timed out after {} seconds. Using raw transcription.",
+                            API_REWRITE_TIMEOUT_SECONDS
+                        ));
+                        (RewriteOutcome::local(raw_text.clone()), "raw-transcription".to_string())
                     }
                 }
             }

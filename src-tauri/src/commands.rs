@@ -7,6 +7,7 @@ use crate::processing_mode;
 use crate::rewrite::alibaba;
 #[cfg(target_os = "macos")]
 use crate::rewrite::apple_fm;
+use crate::rewrite::cerebras;
 use crate::rewrite::gemini;
 use crate::rewrite::groq;
 use crate::rewrite::openai as openai_rewrite;
@@ -490,6 +491,18 @@ pub async fn validate_groq_api_key(
 }
 
 #[tauri::command]
+pub async fn validate_cerebras_api_key(
+    state: State<'_, AppState>,
+    api_key: String,
+) -> Result<bool, String> {
+    let client = state.http_client.clone();
+    cerebras::validate_api_key(&client, &api_key)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
 pub async fn validate_alibaba_api_key(
     state: State<'_, AppState>,
     api_key: String,
@@ -642,6 +655,7 @@ pub async fn generate_phonetic(
         openai_key,
         gemini_key,
         groq_key,
+        cerebras_key,
         alibaba_key,
         alibaba_base,
     ) = {
@@ -652,6 +666,7 @@ pub async fn generate_phonetic(
             settings::get(&db, "speech_openai_api_key").unwrap_or_default(),
             settings::get(&db, "gemini_api_key").unwrap_or_default(),
             settings::get(&db, "groq_api_key").unwrap_or_default(),
+            settings::get(&db, "cerebras_api_key").unwrap_or_default(),
             settings::get(&db, "alibaba_api_key").unwrap_or_default(),
             settings::get(&db, "alibaba_base_url").unwrap_or_else(|_| {
                 "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into()
@@ -676,6 +691,7 @@ Examples:\n\
         // rewrite — pinned to `minimal` rather than the user's setting.
         "Google" => gemini::rewrite(&http, &gemini_key, &model, system, user, "minimal").await,
         "Groq" => groq::rewrite(&http, &groq_key, &model, system, user).await,
+        "Cerebras" => cerebras::rewrite(&http, &cerebras_key, &model, system, user).await,
         "Alibaba" => {
             alibaba::rewrite(&http, &alibaba_key, &alibaba_base, &model, system, user).await
         }

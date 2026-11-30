@@ -285,6 +285,7 @@ pub fn run() {
             commands::validate_nvidia_config,
             commands::validate_alibaba_api_key,
             commands::validate_groq_api_key,
+            commands::validate_cerebras_api_key,
             commands::get_app_state,
             commands::processing_mode_status,
             commands::cancel_processing,

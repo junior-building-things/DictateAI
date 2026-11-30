@@ -18,6 +18,7 @@ import {
   getSetting,
   saveSetting,
   validateAlibabaApiKey,
+  validateCerebrasApiKey,
   validateDeepgramApiKey,
   validateGeminiApiKey,
   validateGoogleSpeechConfig,
@@ -75,6 +76,7 @@ export const Models = () => {
   const [alibabaKey, setAlibabaKey] = useState("");
   const [openAiKey, setOpenAiKey] = useState("");
   const [groqKey, setGroqKey] = useState("");
+  const [cerebrasKey, setCerebrasKey] = useState("");
   /**
    * Separate Groq key for the speech path. Users explicitly asked for
    * speech + rewrite to be configurable independently (different
@@ -88,7 +90,7 @@ export const Models = () => {
   useEffect(() => {
     let active = true;
     const load = async () => {
-      const [d, gs, gp, gr, g, a, o, q, sq, tl] = await Promise.all([
+      const [d, gs, gp, gr, g, a, o, q, c, sq, tl] = await Promise.all([
         getSetting("speech_deepgram_api_key").catch(() => ""),
         getSetting("speech_google_api_key").catch(() => ""),
         getSetting("speech_google_project_id").catch(() => ""),
@@ -97,6 +99,7 @@ export const Models = () => {
         getSetting("alibaba_api_key").catch(() => ""),
         getSetting("speech_openai_api_key").catch(() => ""),
         getSetting("groq_api_key").catch(() => ""),
+        getSetting("cerebras_api_key").catch(() => ""),
         getSetting("speech_groq_api_key").catch(() => ""),
         getSetting("rewrite_thinking_level").catch(() => "minimal"),
       ]);
@@ -109,6 +112,7 @@ export const Models = () => {
       setAlibabaKey(a);
       setOpenAiKey(o);
       setGroqKey(q);
+      setCerebrasKey(c);
       setSpeechGroqKey(sq);
       setThinkingLevel(
         (THINKING_LEVELS as ReadonlyArray<string>).includes(tl)
@@ -274,6 +278,15 @@ export const Models = () => {
       emitSettingsChanged();
       toast.info(t("groqSpeechKeyValidatedAndSaved"));
     });
+  const saveCerebras = () =>
+    runAction("save-cerebras", async () => {
+      const k = cerebrasKey.trim();
+      if (!k) throw new Error(t("enterCerebrasApiKeyFirst"));
+      await validateCerebrasApiKey(k);
+      await saveSetting("cerebras_api_key", k);
+      emitSettingsChanged();
+      toast.info(t("cerebrasKeyValidatedAndSaved"));
+    });
 
   return (
     <div>
@@ -413,11 +426,14 @@ export const Models = () => {
           setAlibabaKey={setAlibabaKey}
           groqKey={groqKey}
           setGroqKey={setGroqKey}
+          cerebrasKey={cerebrasKey}
+          setCerebrasKey={setCerebrasKey}
           action={action}
           saveGemini={saveGemini}
           saveAlibaba={saveAlibaba}
           saveOpenAi={saveOpenAi}
           saveGroq={saveGroq}
+          saveCerebras={saveCerebras}
         />
       </div>
     </div>
@@ -577,16 +593,31 @@ function RewriteKeyRow(props: {
   setAlibabaKey: (v: string) => void;
   groqKey: string;
   setGroqKey: (v: string) => void;
+  cerebrasKey: string;
+  setCerebrasKey: (v: string) => void;
   action: string | null;
   saveGemini: () => Promise<void>;
   saveAlibaba: () => Promise<void>;
   saveOpenAi: () => Promise<void>;
   saveGroq: () => Promise<void>;
+  saveCerebras: () => Promise<void>;
 }) {
   const { t } = useI18n();
   switch (props.provider) {
     case "Apple":
       return <AppleFmRow />;
+    case "Cerebras":
+      return (
+        <KeyRow
+          label={t("cerebrasApiKeyLabel")}
+          description={t("keychainDesc")}
+          placeholder="csk-..."
+          value={props.cerebrasKey}
+          onChange={props.setCerebrasKey}
+          busy={props.action === "save-cerebras"}
+          onSave={() => void props.saveCerebras()}
+        />
+      );
     case "OpenAI":
       return (
         <KeyRow

@@ -53,6 +53,7 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
             ('alibaba_base_url', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'),
             ('gemini_api_key', ''),
             ('groq_api_key', ''),
+            ('cerebras_api_key', ''),
             ('rewrite_model', 'gemini-3.5-flash-lite'),
             ('rewrite_thinking_level', 'minimal'),
             ('rewrite_provider', 'Google'),
@@ -319,6 +320,22 @@ mod tests {
         conn.execute("UPDATE settings SET value = 'gpt-4o-mini-transcribe' WHERE key = 'speech_model'", []).unwrap();
         run_migrations(&conn).unwrap();
         assert_eq!(get("speech_model"), "gpt-transcribe");
+    }
+
+    #[test]
+    fn cerebras_selection_survives_relaunch_without_changing_defaults() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let get = |key: &str| -> String {
+            conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(get("rewrite_provider"), "Google");
+        assert_eq!(get("cerebras_api_key"), "");
+        conn.execute("UPDATE settings SET value = 'Cerebras' WHERE key = 'rewrite_provider'", []).unwrap();
+        conn.execute("UPDATE settings SET value = 'qwen-3.8-27b' WHERE key = 'rewrite_model'", []).unwrap();
+        run_migrations(&conn).unwrap();
+        assert_eq!(get("rewrite_provider"), "Cerebras");
+        assert_eq!(get("rewrite_model"), "qwen-3.8-27b");
     }
 
     #[test]

@@ -27,6 +27,15 @@ function load(relativePath, overrides = {}) {
 const catalog = load("../src/lib/modelCatalog.ts");
 const controls = load("../src/components/Dropdown.tsx");
 
+test("Cerebras Qwen is a rewrite-only model and survives stored-setting normalization", () => {
+  assert(catalog.rewriteProviderOptions.includes("Cerebras"));
+  assert(!catalog.speechProviderOptions.includes("Cerebras"));
+  assert.equal(catalog.normalizeRewriteProvider(undefined, "qwen-3.8-27b"), "Cerebras");
+  assert.equal(catalog.rewriteModelSettingToLabel("Cerebras", "qwen-3.8-27b"), "qwen-3.8-27b");
+  assert.equal(catalog.rewriteModelLabelToSetting("Cerebras", "qwen-3.8-27b"), "qwen-3.8-27b");
+  assert.equal(catalog.rewriteModelSupportsThinking("qwen-3.8-27b"), false);
+});
+
 // Render the real page and dropdowns with only app state and desktop services replaced.
 function screen(initialModels = {}) {
   const models = {
@@ -66,6 +75,19 @@ function screen(initialModels = {}) {
     },
   };
 }
+
+test("Cerebras selection shows its own key field, not Groq or Alibaba", () => {
+  const app = screen({
+    speechProvider: "NVIDIA",
+    speechModel: catalog.PARAKEET_V3_LOCAL_MODEL_ID,
+    rewriteProvider: "Cerebras",
+    rewriteModel: "qwen-3.8-27b",
+  });
+  const markup = app.render();
+  assert(markup.includes("cerebrasApiKeyLabel"));
+  assert(!markup.includes("groqApiKeyLabel"));
+  assert(!markup.includes("alibabaApiKeyLabel"));
+});
 
 for (const [kind, providers, getOptions, index] of [
   ["speech", catalog.speechProviderOptions, catalog.getSpeechModelOptions, 0],

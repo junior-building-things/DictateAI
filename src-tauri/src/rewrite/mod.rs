@@ -1,6 +1,7 @@
 pub mod alibaba;
 #[cfg(target_os = "macos")]
 pub mod apple_fm;
+pub mod cerebras;
 pub mod gemini;
 pub mod groq;
 pub mod local_cleanup;

@@ -108,6 +108,9 @@ export const validateAlibabaApiKey = (apiKey: string) =>
 export const validateGroqApiKey = (apiKey: string) =>
   invoke<boolean>("validate_groq_api_key", { apiKey });
 
+export const validateCerebrasApiKey = (apiKey: string) =>
+  invoke<boolean>("validate_cerebras_api_key", { apiKey });
+
 // Local models (on-device STT + LLM)
 export interface LocalModelStatus {
   id: string;

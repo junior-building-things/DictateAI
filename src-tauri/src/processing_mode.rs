@@ -99,13 +99,14 @@ pub fn parakeet_spec_dir(
 /// something in Settings", and there's nothing the user can configure for
 /// Apple FM from Settings other than picking it.
 fn rewrite_ready(state: &AppState) -> bool {
-    let (provider, openai_key, gemini_key, groq_key, alibaba_key) = {
+    let (provider, openai_key, gemini_key, groq_key, cerebras_key, alibaba_key) = {
         let db = state.db.lock().unwrap();
         (
             settings::get(&db, "rewrite_provider").unwrap_or_default(),
             settings::get(&db, "speech_openai_api_key").unwrap_or_default(),
             settings::get(&db, "gemini_api_key").unwrap_or_default(),
             settings::get(&db, "groq_api_key").unwrap_or_default(),
+            settings::get(&db, "cerebras_api_key").unwrap_or_default(),
             settings::get(&db, "alibaba_api_key").unwrap_or_default(),
         )
     };
@@ -113,6 +114,7 @@ fn rewrite_ready(state: &AppState) -> bool {
         "OpenAI" => !openai_key.trim().is_empty(),
         "Google" => !gemini_key.trim().is_empty(),
         "Groq" => !groq_key.trim().is_empty(),
+        "Cerebras" => !cerebras_key.trim().is_empty(),
         "Alibaba" => !alibaba_key.trim().is_empty(),
         // Apple FM and the legacy "Local" path — assume ready; the pipeline
         // already falls back to raw text if Apple FM can't run, so the
@@ -156,5 +158,24 @@ pub fn status(app: &AppHandle, state: &AppState) -> ProcessingModeStatus {
     ProcessingModeStatus {
         speech_ready: resolve(app, state).is_some() && parakeet_language_error(state).is_none(),
         rewrite_ready: rewrite_ready(state),
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cerebras_requires_its_own_key() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::run_migrations(&db).unwrap();
+        settings::set(&db, "rewrite_provider", "Cerebras").unwrap();
+        settings::set(&db, "groq_api_key", "test-groq-key").unwrap();
+        let state = AppState::new(db);
+        assert!(!rewrite_ready(&state));
+        settings::set(&state.db.lock().unwrap(), "cerebras_api_key", "test-cerebras-key").unwrap();
+        assert!(rewrite_ready(&state));
+        settings::set(&state.db.lock().unwrap(), "cerebras_api_key", " ").unwrap();
+        assert!(!rewrite_ready(&state));
     }
 }

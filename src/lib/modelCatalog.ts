@@ -1,5 +1,5 @@
 export type SpeechProvider = "Alibaba" | "Deepgram" | "Groq" | "NVIDIA" | "OpenAI";
-export type RewriteProvider = "Alibaba" | "Apple" | "Google" | "Groq" | "OpenAI";
+export type RewriteProvider = "Alibaba" | "Apple" | "Cerebras" | "Google" | "Groq" | "OpenAI";
 
 /// Local-engine model IDs that pair with the on-device providers (NVIDIA for
 /// speech, Apple for rewrite). Kept in sync with the Rust-side
@@ -140,6 +140,19 @@ const rewriteCatalog: Record<RewriteProvider, ModelOption[]> = {
       },
     },
   ],
+  Cerebras: [
+    {
+      label: "qwen-3.8-27b",
+      setting: "qwen-3.8-27b",
+      description:
+        "Qwen 3.8 27B served by Cerebras, with reasoning disabled for fast dictation cleanup.",
+      metrics: {
+        latency: "Not benchmarked",
+        accuracy: "~1850 tokens/s (provider claim)",
+        cost: "$0.99/M input, $1.49/M output",
+      },
+    },
+  ],
   Google: [
     {
       label: "gemini-3.5-flash-lite",
@@ -254,8 +267,8 @@ const legacyRewriteAliases: Record<string, string> = {
 export const THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
-/// Only Gemini 3.x takes a thinking level; no other rewrite provider here
-/// has an equivalent.
+/// Only Gemini 3.x exposes a configurable thinking level in the UI;
+/// other providers use fixed reasoning settings for fast cleanup.
 /// Mirrors the `thinking_config` match arms in `rewrite/gemini.rs`.
 export function rewriteModelSupportsThinking(setting: string) {
   return setting.startsWith("gemini-3");

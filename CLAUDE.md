@@ -36,7 +36,7 @@ A macOS desktop app for **push-to-talk dictation**. Hold a global hotkey to reco
 - Local (`local/parakeet.rs`): `parakeet-tdt-0.6b-v2-int8`, `parakeet-tdt-0.6b-v3-int8` (downloaded on demand, run offline).
 
 **Rewrite** (`src-tauri/src/rewrite/`):
-- Alibaba `qwen2.5-7b-instruct`, Apple Foundation Models (`apple-fm-system`, on-device macOS), Google Gemini `gemini-3.5-flash-lite` (default), `gemini-3.6-flash`, Groq `openai/gpt-oss-20b` / `openai/gpt-oss-120b` (low reasoning effort), OpenAI `gpt-6-luna` / `gpt-6.1-terra` (reasoning off), plus local llama.cpp paths.
+- Alibaba `qwen2.5-7b-instruct`, Apple Foundation Models (`apple-fm-system`, on-device macOS), Cerebras `qwen-3.8-27b` (reasoning off), Google Gemini `gemini-3.5-flash-lite` (default), `gemini-3.6-flash`, Groq `openai/gpt-oss-20b` / `openai/gpt-oss-120b` (low reasoning effort), OpenAI `gpt-6-luna` / `gpt-6.1-terra` (reasoning off), plus local llama.cpp paths.
 
 The canonical model catalog (labels, settings keys, latency/accuracy/cost metrics, default providers, and legacy-id migration aliases) lives in [src/lib/modelCatalog.ts](src/lib/modelCatalog.ts). It must stay in sync with the Rust-side `LocalModelSpec` IDs and the provider match arms in `transcribe/api.rs`, `processing_mode.rs`, and `rewrite/mod.rs`.
 
@@ -49,7 +49,7 @@ The canonical model catalog (labels, settings keys, latency/accuracy/cost metric
 - **Settings are key/value rows in SQLite**, not a typed struct. Read/written via `db/settings.rs` and the `get_setting`/`save_setting`/`get_settings` Tauri commands. Treat setting keys as a loose contract shared between Rust and the frontend.
 - **Frontend ↔ backend is Tauri commands + events.** Commands are registered in `lib.rs`'s `invoke_handler!` and called from [src/lib/commands.ts](src/lib/commands.ts). The backend emits events (`state-changed`, `transcription-complete`, `pipeline-error`, `dictation-edited`) the UI listens for; `src/lib/useDictation.ts` and `src/lib/store.tsx` hold the React-side state.
 - **One window.** The settings/history window (routed React app under `src/app/`), plus a tray menu (`tray.rs`). The old NSPanel overlay window was removed once nothing rendered in it; recover it from history if floating UI is ever wanted again.
-- **Secrets live in the Keychain, not SQLite.** `db/settings.rs` routes the nine `SECRET_KEYS` (API keys and tokens) to the macOS Keychain, cached once per key per run. Everything else is a plain settings row.
+- **Secrets live in the Keychain, not SQLite.** `db/settings.rs` routes the ten `SECRET_KEYS` (API keys and tokens) to the macOS Keychain, cached once per key per run. Everything else is a plain settings row.
 - **Vocabulary and settings sync through iCloud** (`icloud.rs`, `NSUbiquitousKeyValueStore`): one key per item
   (`s:<setting>`, `v:<lowercased term>`), pushed from the commands in `commands.rs`, pulled at launch and on
   change notifications. History and API keys never sync. It needs the `ubiquity-kvstore-identifier`

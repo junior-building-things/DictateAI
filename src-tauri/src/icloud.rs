@@ -364,6 +364,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cerebras_key_is_secret_and_never_synced() {
+        assert!(settings::is_secret("cerebras_api_key"));
+        assert!(!synced_setting("cerebras_api_key"));
+        assert!(synced_setting("rewrite_provider"));
+        assert!(synced_setting("rewrite_model"));
+    }
+
+    #[test]
     fn term_keys_fit_icloud_limit() {
         assert_eq!(term_key("  ByteCloud "), "v:bytecloud");
         let long = "ü".repeat(40);

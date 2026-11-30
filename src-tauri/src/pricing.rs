@@ -82,6 +82,9 @@ fn rewrite_rate(model: &str) -> Option<RewriteRate> {
         "openai/gpt-oss-120b" => Some((0.15, 0.60)),
         "moonshotai/kimi-k2-instruct-0905" => Some((1.00, 3.00)),
 
+        // ===== Cerebras =====
+        "qwen-3.8-27b" => Some((0.99, 1.49)),
+
         // ===== Alibaba (DashScope, paid-tier USD equivalents) =====
         "qwen-flash" => Some((0.05, 0.20)),
         "qwen-plus" => Some((0.40, 1.20)),
@@ -125,6 +128,16 @@ fn speech_rate_per_minute(model: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cerebras_cost_uses_input_and_output_token_rates() {
+        let outcome = RewriteOutcome {
+            text: "Hello.".into(),
+            prompt_tokens: 1_000,
+            completion_tokens: 100,
+        };
+        assert!((rewrite_cost_usd("qwen-3.8-27b", &outcome) - 0.001139).abs() < 1e-12);
+    }
 
     #[test]
     fn groq_bills_a_ten_second_minimum() {
