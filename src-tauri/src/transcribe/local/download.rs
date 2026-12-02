@@ -47,6 +47,13 @@ pub const PARAKEET_TDT_06B_V3_INT8: LocalModelSpec = LocalModelSpec {
     },
 };
 
+pub const WHISPER_LARGE_V3_TURBO: LocalModelSpec = LocalModelSpec {
+    id: "whisper-large-v3-turbo-local",
+    label: "Whisper Large V3 Turbo (local)",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
+    artifact: LocalArtifact::DirectFile { filename: "model.bin" },
+};
+
 pub const LLAMA_3_2_1B_INSTRUCT_Q4KM: LocalModelSpec = LocalModelSpec {
     id: "llama-3.2-1b-instruct-q4km",
     label: "Llama 3.2 1B Instruct (Q4_K_M)",
@@ -69,6 +76,7 @@ pub fn known_models() -> &'static [LocalModelSpec] {
     &[
         PARAKEET_TDT_06B_V2_INT8,
         PARAKEET_TDT_06B_V3_INT8,
+        WHISPER_LARGE_V3_TURBO,
         LLAMA_3_2_1B_INSTRUCT_Q4KM,
         GEMMA_3_1B_IT_Q4KM,
     ]

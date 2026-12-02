@@ -5,6 +5,7 @@ use crate::db::settings;
 use crate::state::AppState;
 use crate::transcribe::local::download::{model_dir, parakeet_spec_for, LocalModelSpec};
 use crate::transcribe::local::parakeet::ParakeetModelPaths;
+use crate::transcribe::local::{download::WHISPER_LARGE_V3_TURBO, whisper};
 
 /// Snapshot of whether the currently-selected speech and rewrite providers
 /// have everything they need to run a dictation end-to-end. Surfaced to
@@ -60,6 +61,7 @@ pub fn resolve(app: &AppHandle, state: &AppState) -> Option<ModeResolution> {
     };
 
     let ready = match speech_model.as_str() {
+        model if model == WHISPER_LARGE_V3_TURBO.id => whisper::ready(app),
         "nova-3" => !deepgram_api_key.trim().is_empty(),
         "gpt-transcribe" => !openai_api_key.trim().is_empty(),
         "whisper-large-v3" | "whisper-large-v3-turbo" => !groq_api_key.trim().is_empty(),

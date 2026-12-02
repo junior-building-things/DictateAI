@@ -53,9 +53,9 @@ jobs:
           done
           exit $missing
 
-      # Import the certificate before building: build.rs signs apple-fm-helper
+      # Import the certificate before building: build.rs signs the native helpers
       # during the Rust build, before Tauri's bundler would import it itself,
-      # and notarization rejects the app if that helper is unsigned.
+      # and notarization rejects the app if either helper is unsigned.
       - name: Import signing certificate
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -93,8 +93,10 @@ jobs:
           codesign -dvvv "$app" 2>&1 | grep -E "Authority|TeamIdentifier|Signature"
           codesign -dvvv "$app" 2>&1 | grep -q "TeamIdentifier=Q2V7263T69"
           codesign --verify --deep --strict "$app"
-          helper="$app/Contents/Resources/binaries/apple-fm-helper"
-          codesign -dvvv "$helper" 2>&1 | grep -q "TeamIdentifier=Q2V7263T69"
+          for name in apple-fm-helper whisper-helper; do
+            helper="$app/Contents/Resources/binaries/$name"
+            codesign -dvvv "$helper" 2>&1 | grep -q "TeamIdentifier=Q2V7263T69"
+          done
           xcrun stapler validate "$app"
           spctl --assess --type execute -vv "$app"
 

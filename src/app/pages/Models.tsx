@@ -32,6 +32,8 @@ import {
   rewriteModelSupportsThinking,
   rewriteProviderOptions,
   speechProviderOptions,
+  speechModelLabelToSetting,
+  WHISPER_LOCAL_MODEL_ID,
   THINKING_LEVELS,
   type RewriteProvider,
   type SpeechProvider,
@@ -135,7 +137,8 @@ export const Models = () => {
       model: option.label,
     })),
   );
-  const speechValue = `${models.speechProvider}::${models.speechModel}`;
+  const speechSetting = speechModelLabelToSetting(models.speechProvider, models.speechModel);
+  const speechValue = `${models.speechProvider}::${speechSetting}`;
   const speechSelected =
     speechFlat.find((option) => option.value === speechValue) ?? speechFlat[0];
 
@@ -329,7 +332,18 @@ export const Models = () => {
           </div>
         </div>
 
-        <SpeechKeyRow
+        {speechSetting === WHISPER_LOCAL_MODEL_ID ? (
+          <div className="s-row">
+            <div className="s-icon"><FileArchive strokeWidth={2} /></div>
+            <div className="s-body">
+              <div className="s-label">{t("packageLabel")}</div>
+              <div className="s-desc">{t("whisperSizeDesc")}</div>
+            </div>
+            <div className="s-control">
+              <LocalModelCard modelId={WHISPER_LOCAL_MODEL_ID} />
+            </div>
+          </div>
+        ) : <SpeechKeyRow
           provider={models.speechProvider}
           deepgramKey={deepgramKey}
           setDeepgramKey={setDeepgramKey}
@@ -351,7 +365,7 @@ export const Models = () => {
           saveOpenAi={saveOpenAi}
           saveAlibaba={saveAlibaba}
           saveSpeechGroq={saveSpeechGroq}
-        />
+        />}
       </div>
 
       {/* ============ REWRITE ============ */}

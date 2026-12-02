@@ -161,7 +161,7 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
               AND value IN ('llama-3.2-1b-instruct-q4km', 'gemma-3-1b-it-q4km', 'local-llm');
 
         -- Speech: 'Local' provider replaced by per-vendor names. Parakeet is
-        -- the only local speech model we ship today, so 'Local' implies NVIDIA.
+        -- legacy local speech model, so the old 'Local' value implies NVIDIA.
         UPDATE settings SET value = 'NVIDIA'
             WHERE key = 'speech_provider'
               AND value = 'Local';
@@ -204,6 +204,13 @@ fn ensure_history_latency_column(conn: &Connection) -> AppResult<()> {
     if !columns.iter().any(|column| column == "latency_ms") {
         conn.execute(
             "ALTER TABLE transcription_history ADD COLUMN latency_ms INTEGER",
+            [],
+        )?;
+    }
+
+    if !columns.iter().any(|column| column == "latency_breakdown") {
+        conn.execute(
+            "ALTER TABLE transcription_history ADD COLUMN latency_breakdown TEXT",
             [],
         )?;
     }
@@ -287,6 +294,22 @@ mod tests {
     }
 
     #[test]
+    fn local_whisper_selection_survives_relaunch_without_changing_defaults() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn.execute("UPDATE settings SET value = 'OpenAI' WHERE key = 'speech_provider'", []).unwrap();
+        conn.execute("UPDATE settings SET value = 'whisper-large-v3-turbo-local' WHERE key = 'speech_model'", []).unwrap();
+        run_migrations(&conn).unwrap();
+        let get = |key: &str| -> String {
+            conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(get("speech_model"), "whisper-large-v3-turbo-local");
+        assert_eq!(get("speech_provider"), "OpenAI");
+        assert_eq!(get("speech_openai_api_key"), "");
+        assert_eq!(crate::pricing::speech_cost_usd("whisper-large-v3-turbo-local", 10000), 0.0);
+    }
+
+    #[test]
     fn deleted_seed_vocabulary_stays_deleted() {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
@@ -346,9 +369,51 @@ mod tests {
         let id = history::insert_entry(&conn, "raw", "clean", "m", 1000, 0, 0.0).unwrap();
         let (entries, _) = history::get_page(&conn, 0, 10).unwrap();
         assert_eq!(entries[0].latency_ms, None);
-        history::set_latency(&conn, id, 842).unwrap();
+        assert_eq!(entries[0].latency_breakdown, None);
+        history::set_latency(&conn, id, 842, None).unwrap();
         let (entries, _) = history::get_page(&conn, 0, 10).unwrap();
         assert_eq!(entries[0].latency_ms, Some(842));
+        assert_eq!(entries[0].latency_breakdown, None);
+    }
+
+    #[test]
+    fn history_round_trips_latency_breakdown() {
+        use crate::db::history::{self, LatencyBreakdown};
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let id = history::insert_entry(&conn, "raw", "clean", "m", 1000, 0, 0.0).unwrap();
+        let breakdown = LatencyBreakdown {
+            audio_preparation_ms: 2,
+            speech_request_ms: 500,
+            rewrite_preparation_ms: 3,
+            rewrite_request_ms: 300,
+            history_saving_ms: 4,
+            text_delivery_ms: 30,
+            other_ms: 3,
+        };
+        assert_eq!(breakdown.measured_ms() + breakdown.other_ms, 842);
+        history::set_latency(&conn, id, 842, Some(&breakdown)).unwrap();
+        run_migrations(&conn).unwrap();
+        let (entries, _) = history::get_page(&conn, 0, 10).unwrap();
+        assert_eq!(entries[0].latency_ms, Some(842));
+        assert_eq!(entries[0].latency_breakdown, Some(breakdown));
+        let json = serde_json::to_value(&entries[0]).unwrap();
+        assert_eq!(json["latency_breakdown"]["speech_request_ms"], 500);
+    }
+
+    #[test]
+    fn latency_breakdown_migration_preserves_legacy_history() {
+        use crate::db::history;
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        let id = history::insert_entry(&conn, "raw", "clean", "m", 1000, 0, 0.0).unwrap();
+        history::set_latency(&conn, id, 842, None).unwrap();
+        conn.execute("ALTER TABLE transcription_history DROP COLUMN latency_breakdown", []).unwrap();
+        run_migrations(&conn).unwrap();
+        let (entries, _) = history::get_page(&conn, 0, 10).unwrap();
+        assert_eq!(entries[0].raw_text, "raw");
+        assert_eq!(entries[0].latency_ms, Some(842));
+        assert_eq!(entries[0].latency_breakdown, None);
     }
 
     #[test]

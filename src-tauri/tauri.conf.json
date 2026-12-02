@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "DictateAI",
-  "version": "1.0.33",
+  "version": "1.0.34",
   "identifier": "com.dictateai.app",
   "build": {
     "frontendDist": "../dist",
@@ -58,7 +58,9 @@
       "minimumSystemVersion": "10.15"
     },
     "resources": [
-      "binaries/apple-fm-helper"
+      "binaries/apple-fm-helper",
+      "binaries/whisper-helper",
+      "native/whisper-helper/THIRD_PARTY_NOTICES.txt"
     ]
   }
 }

@@ -34,6 +34,7 @@ A macOS desktop app for **push-to-talk dictation**. Hold a global hotkey to reco
 **Speech-to-text** (`src-tauri/src/transcribe/`):
 - Cloud (`api.rs`): Deepgram `nova-3`, OpenAI `gpt-transcribe`, Google `chirp_3`, NVIDIA (API), Alibaba `qwen3-asr-flash`, Doubao/BytePlus.
 - Local (`local/parakeet.rs`): `parakeet-tdt-0.6b-v2-int8`, `parakeet-tdt-0.6b-v3-int8` (downloaded on demand, run offline).
+- Local (`local/whisper.rs`): `whisper-large-v3-turbo-local`, shown under OpenAI as **Whisper Large V3 Turbo (local)**. A 1.6 GB download; a bundled native whisper.cpp/Metal worker preloads weights and GPU work buffers on launch, selection, and install, and stays loaded until deselected/deleted or the app quits. No Python or API key is needed. The native worker benchmark is about 400 ms for short clips on the M5 Pro, not the 166 ms measured with MLX Python.
 
 **Rewrite** (`src-tauri/src/rewrite/`):
 - Alibaba `qwen2.5-7b-instruct`, Apple Foundation Models (`apple-fm-system`, on-device macOS), Cerebras `qwen-3.8-27b` (reasoning off), Google Gemini `gemini-3.5-flash-lite` (default), `gemini-3.6-flash`, Groq `openai/gpt-oss-20b` / `openai/gpt-oss-120b` (low reasoning effort), OpenAI `gpt-6-luna` / `gpt-6.1-terra` (reasoning off), plus local llama.cpp paths.
@@ -57,6 +58,7 @@ The canonical model catalog (labels, settings keys, latency/accuracy/cost metric
   `com.dictateai.app`, expires 2044) embedded — **ship one without the other and macOS refuses to launch
   the app.**
 - **The microphone is released between dictations.** `audio/capture.rs` drops the cpal stream when idle — holding it keeps a `PreventUserIdleSystemSleep` assertion up and stops the Mac sleeping.
+- **Local Whisper runs in a separate worker** (`native/whisper-helper`), keeping its ggml implementation separate from llama.cpp. `build.rs` builds/signs the worker and Tauri bundles it as `binaries/whisper-helper`. Requests use private stdin/stdout pipes; audio is not written to disk or logs. One model and bounded GPU work buffers are reused, with per-dictation prompt context reset.
 
 ## Source Layout
 

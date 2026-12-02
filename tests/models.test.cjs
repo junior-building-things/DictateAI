@@ -36,6 +36,15 @@ test("Cerebras Qwen is a rewrite-only model and survives stored-setting normaliz
   assert.equal(catalog.rewriteModelSupportsThinking("qwen-3.8-27b"), false);
 });
 
+test("local Whisper has a distinct speech setting and survives normalization", () => {
+  assert.equal(catalog.normalizeSpeechProvider(undefined, catalog.WHISPER_LOCAL_MODEL_ID), "OpenAI");
+  const label = catalog.speechModelSettingToLabel("OpenAI", catalog.WHISPER_LOCAL_MODEL_ID);
+  assert.equal(label, "Whisper Large V3 Turbo (local)");
+  assert.equal(catalog.speechModelLabelToSetting("OpenAI", label), catalog.WHISPER_LOCAL_MODEL_ID);
+  assert.equal(catalog.DEFAULT_SPEECH_PROVIDER, "Groq");
+  assert.equal(catalog.defaultSpeechModel(), "whisper-large-v3");
+});
+
 // Render the real page and dropdowns with only app state and desktop services replaced.
 function screen(initialModels = {}) {
   const models = {
@@ -57,7 +66,10 @@ function screen(initialModels = {}) {
     "../../lib/commands": {},
     "../../lib/utils": load("../src/lib/utils.ts"),
     "../../lib/modelCatalog": catalog,
-    "../../components/LocalModelCard": { __esModule: true, default: () => null },
+    "../../components/LocalModelCard": {
+      __esModule: true,
+      default: (props) => React.createElement("span", { "data-local-model": props.modelId }),
+    },
     "../../lib/i18n": { useI18n: () => ({ t: (key) => key }) },
     "../../lib/store": {
       useAppStore: () => ({
@@ -87,6 +99,18 @@ test("Cerebras selection shows its own key field, not Groq or Alibaba", () => {
   assert(markup.includes("cerebrasApiKeyLabel"));
   assert(!markup.includes("groqApiKeyLabel"));
   assert(!markup.includes("alibabaApiKeyLabel"));
+});
+
+test("local Whisper selection shows its download instead of a speech API key", () => {
+  const app = screen({
+    speechProvider: "OpenAI",
+    speechModel: "Whisper Large V3 Turbo (local)",
+  });
+  const markup = app.render();
+  assert(markup.includes(`data-local-model="${catalog.WHISPER_LOCAL_MODEL_ID}"`));
+  assert(markup.includes("whisperSizeDesc"));
+  assert(!markup.includes("openAiApiKeyLabel"));
+  assert(!markup.includes("groqApiKeyLabel"));
 });
 
 for (const [kind, providers, getOptions, index] of [

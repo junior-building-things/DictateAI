@@ -73,10 +73,15 @@ async fn run_inner(
     run_id: u64,
 ) -> AppResult<()> {
     let e2e_started_at = Instant::now();
+    let released_at = *state.released_at.lock().unwrap();
+    let mut latency_breakdown = history::LatencyBreakdown::default();
     let audio_duration_ms = (audio_data.len() as f64 / 16000.0 * 1000.0) as i64;
 
     // Normalize audio to ensure good signal level for transcription.
+    let audio_preparation_started_at = Instant::now();
     let audio_data = normalize_audio(audio_data);
+    latency_breakdown.audio_preparation_ms =
+        audio_preparation_started_at.elapsed().as_millis() as i64;
 
     // Step 1: Transcribe
     log::info!("Transcribing {} samples...", audio_data.len());
@@ -120,8 +125,17 @@ async fn run_inner(
         )
     };
 
+    let parakeet_spec = parakeet_spec_for(&selected_speech_model);
+    let wav_bytes = if parakeet_spec.is_none() {
+        let started_at = Instant::now();
+        let bytes = speech_api::pcm_to_wav(&audio_data)?;
+        latency_breakdown.audio_preparation_ms += started_at.elapsed().as_millis() as i64;
+        bytes
+    } else {
+        Vec::new()
+    };
     let speech_started_at = Instant::now();
-    let raw_text = if let Some(parakeet_spec) = parakeet_spec_for(&selected_speech_model) {
+    let raw_text = if let Some(parakeet_spec) = parakeet_spec {
         let engine = ensure_parakeet_engine(app, state, parakeet_spec)?;
         let audio_owned = audio_data.clone();
         tokio::task::spawn_blocking(move || engine.transcribe(&audio_owned))
@@ -129,12 +143,14 @@ async fn run_inner(
             .map_err(|e| {
                 AppError::Config(format!("Parakeet inference task join failed: {}", e))
             })??
+    } else if selected_speech_model == crate::transcribe::local::download::WHISPER_LARGE_V3_TURBO.id {
+        crate::transcribe::local::whisper::transcribe(app, state, &wav_bytes, &language).await?
     } else {
         timeout(
             Duration::from_secs(API_SPEECH_TIMEOUT_SECONDS),
             speech_api::transcribe(
                 &state.http_client,
-                &audio_data,
+                &wav_bytes,
                 &language,
                 &selected_speech_model,
                 speech_settings,
@@ -148,6 +164,8 @@ async fn run_inner(
             ))
         })??
     };
+    latency_breakdown.speech_request_ms = speech_started_at.elapsed().as_millis() as i64;
+    let rewrite_preparation_started_at = Instant::now();
     let speech_model_used = selected_speech_model.clone();
     log::info!(
         "Speech phase completed in {:.2}s",
@@ -272,6 +290,9 @@ async fn run_inner(
         &favorite_examples,
     );
     let rewrite_started_at = Instant::now();
+    latency_breakdown.rewrite_preparation_ms = rewrite_started_at
+        .duration_since(rewrite_preparation_started_at)
+        .as_millis() as i64;
     let (rewrite_outcome, rewrite_model_used) = match rewrite_provider.as_str() {
         "OpenAI" => {
             if openai_api_key.trim().is_empty() {
@@ -550,6 +571,7 @@ async fn run_inner(
             "local-cleanup".to_string(),
         ),
     };
+    latency_breakdown.rewrite_request_ms = rewrite_started_at.elapsed().as_millis() as i64;
     ensure_run_current(state, run_id)?;
     // Defensive: strip one level of wrapping quotes if the model added them
     // despite the prompt. Common with small instruct models (Gemma 1B,
@@ -589,6 +611,7 @@ async fn run_inner(
     );
 
     // Step 4: Save to history
+    let history_started_at = Instant::now();
     ensure_run_current(state, run_id)?;
     let history_id = {
         let db = state.db.lock().unwrap();
@@ -609,8 +632,10 @@ async fn run_inner(
         }
         id
     };
+    latency_breakdown.history_saving_ms = history_started_at.elapsed().as_millis() as i64;
 
     // Step 5: Deliver output to the user
+    let delivery_started_at = Instant::now();
     let auto_paste = {
         let db = state.db.lock().unwrap();
         settings::get(&db, "auto_paste")
@@ -653,6 +678,7 @@ async fn run_inner(
     } else {
         paste::simulate::copy_text(app, &rewritten)?;
     }
+    latency_breakdown.text_delivery_ms = delivery_started_at.elapsed().as_millis() as i64;
 
     // Step 6: Play completion sound
     ensure_run_current(state, run_id)?;
@@ -662,11 +688,19 @@ async fn run_inner(
     // Release-to-text latency: from ending the recording until the text is
     // typed or on the clipboard. Recorded before `pipeline-complete`, which
     // is what makes the UI reload history.
-    if let Some(released_at) = state.released_at.lock().unwrap().take() {
+    if let Some(released_at) = released_at {
         let latency_ms = released_at.elapsed().as_millis() as i64;
+        // Includes capture shutdown/resampling, scheduling, settings, output cleanup,
+        // completion feedback, and sub-millisecond rounding across phase boundaries.
+        latency_breakdown.other_ms = latency_ms - latency_breakdown.measured_ms();
         let db = state.db.lock().unwrap();
-        let _ = history::set_latency(&db, history_id, latency_ms);
+        let _ = history::set_latency(&db, history_id, latency_ms, Some(&latency_breakdown));
         log::info!("Release-to-text latency: {} ms", latency_ms);
+        // Do not consume a newer recording's release timestamp.
+        let mut pending_release = state.released_at.lock().unwrap();
+        if *pending_release == Some(released_at) {
+            *pending_release = None;
+        }
     }
     let _ = app.emit("pipeline-complete", &rewritten);
 
@@ -693,6 +727,12 @@ async fn run_inner(
 /// Runs on a blocking thread because both Parakeet and llama.cpp loads do
 /// substantial synchronous I/O.
 pub fn prewarm(app: AppHandle) {
+    let whisper_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = crate::transcribe::local::whisper::prewarm(&whisper_app).await {
+            log::info!("Whisper pre-warm skipped: {}", error);
+        }
+    });
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
 
@@ -715,6 +755,8 @@ pub fn prewarm(app: AppHandle) {
                 ),
                 Err(e) => log::info!("Parakeet pre-warm skipped: {}", e),
             }
+        } else {
+            *state.parakeet_engine.lock().unwrap() = None;
         }
 
         // Apple FM's "model" is OS-resident — nothing to load on our end.

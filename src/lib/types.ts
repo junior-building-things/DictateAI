@@ -1,3 +1,14 @@
+export interface LatencyBreakdown {
+  audio_preparation_ms: number;
+  /** Includes upload, network travel, and transcription for cloud speech models. */
+  speech_request_ms: number;
+  rewrite_preparation_ms: number;
+  rewrite_request_ms: number;
+  history_saving_ms: number;
+  text_delivery_ms: number;
+  other_ms: number;
+}
+
 export interface HistoryEntry {
   id: number;
   raw_text: string;
@@ -12,6 +23,8 @@ export interface HistoryEntry {
   cost: number;
   /** Ms from ending the recording to the text being delivered; null before it was recorded. */
   latency_ms: number | null;
+  /** Missing or null for dictations recorded before per-stage timing was added. */
+  latency_breakdown?: LatencyBreakdown | null;
 }
 
 export interface VocabularyTerm {

@@ -34,7 +34,7 @@ pub fn get_setting(state: State<AppState>, key: String) -> Result<String, String
 }
 
 #[tauri::command]
-pub fn save_setting(state: State<AppState>, key: String, value: String) -> Result<(), String> {
+pub fn save_setting(app: AppHandle, state: State<AppState>, key: String, value: String) -> Result<(), String> {
     let db = state.db.lock().unwrap();
     // Only real changes go to iCloud: the front end re-saves unchanged values
     // on load, and pushing those from a fresh Mac would overwrite the synced ones.
@@ -42,6 +42,10 @@ pub fn save_setting(state: State<AppState>, key: String, value: String) -> Resul
     settings::set(&db, &key, &value).map_err(|e| e.to_string())?;
     if changed {
         crate::icloud::push_setting(&key, &value);
+    }
+    drop(db);
+    if changed && key == "speech_model" {
+        crate::pipeline::prewarm(app);
     }
     Ok(())
 }
@@ -318,7 +322,13 @@ pub fn local_model_status(app: AppHandle, model_id: String) -> Result<LocalModel
         }
         LocalArtifact::DirectFile { .. } => {
             let path = direct_file_path(&app_data_dir, spec);
-            let installed = path.as_ref().map(|p| p.exists()).unwrap_or(false);
+            let installed = path.as_ref().map(|p| {
+                if spec.id == local_download::WHISPER_LARGE_V3_TURBO.id {
+                    crate::transcribe::local::whisper::model_complete(p)
+                } else {
+                    p.exists()
+                }
+            }).unwrap_or(false);
             (installed, installed.then(|| path.unwrap()))
         }
     };
@@ -346,7 +356,7 @@ pub async fn download_local_model(
     let path = local_download::install_model(&app, &http, &app_data_dir, &spec)
         .await
         .map_err(|e| e.to_string())?;
-    invalidate_engine_caches(&state, &spec.id);
+    invalidate_engine_caches(&state, &spec.id).await;
     // Warm the freshly-installed model in the background so the first
     // dictation after install doesn't pay the cold-load cost.
     crate::pipeline::prewarm(app.clone());
@@ -378,9 +388,9 @@ pub async fn apple_fm_availability() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn delete_local_model(
+pub async fn delete_local_model(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     model_id: String,
 ) -> Result<(), String> {
     let spec = find_model(&model_id).ok_or_else(|| format!("Unknown model id: {}", model_id))?;
@@ -392,15 +402,17 @@ pub fn delete_local_model(
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("Delete model failed: {}", e))?;
     }
-    invalidate_engine_caches(&state, &model_id);
+    invalidate_engine_caches(&state, &model_id).await;
     Ok(())
 }
 
 /// Drop cached engines whose backing file may have just changed on disk so the
 /// next pipeline run reloads from the new bytes. Cheap: we don't know which
 /// engine is which, so when in doubt we clear both.
-fn invalidate_engine_caches(state: &AppState, model_id: &str) {
-    if model_id.starts_with("parakeet") {
+async fn invalidate_engine_caches(state: &AppState, model_id: &str) {
+    if model_id == local_download::WHISPER_LARGE_V3_TURBO.id {
+        *state.whisper_engine.lock().await = None;
+    } else if model_id.starts_with("parakeet") {
         let mut guard = state.parakeet_engine.lock().unwrap();
         *guard = None;
     } else if model_id.starts_with("llama") || model_id.starts_with("gemma") {

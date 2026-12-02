@@ -1,14 +1,15 @@
 export type SpeechProvider = "Alibaba" | "Deepgram" | "Groq" | "NVIDIA" | "OpenAI";
 export type RewriteProvider = "Alibaba" | "Apple" | "Cerebras" | "Google" | "Groq" | "OpenAI";
 
-/// Local-engine model IDs that pair with the on-device providers (NVIDIA for
-/// speech, Apple for rewrite). Kept in sync with the Rust-side
+/// Local-engine model IDs that pair with on-device speech/rewrite options.
+/// Kept in sync with the Rust-side
 /// `LocalModelSpec.id` constants and the `apple-fm-system` rewrite tag.
 export const PARAKEET_V2_LOCAL_MODEL_ID = "parakeet-tdt-0.6b-v2-int8";
 export const PARAKEET_V3_LOCAL_MODEL_ID = "parakeet-tdt-0.6b-v3-int8";
 /// Back-compat alias — earlier code imported this constant for the v2 model.
 export const PARAKEET_LOCAL_MODEL_ID = PARAKEET_V2_LOCAL_MODEL_ID;
 export const APPLE_FM_REWRITE_ID = "apple-fm-system";
+export const WHISPER_LOCAL_MODEL_ID = "whisper-large-v3-turbo-local";
 
 export interface ModelOption {
   label: string;
@@ -109,6 +110,17 @@ const speechCatalog: Record<SpeechProvider, ModelOption[]> = {
         latency: "Medium",
         accuracy: "Lower WER than gpt-4o-transcribe",
         cost: "$0.0045/min",
+      },
+    },
+    {
+      label: "Whisper Large V3 Turbo (local)",
+      setting: WHISPER_LOCAL_MODEL_ID,
+      description:
+        "Whisper Large V3 Turbo on your Mac's GPU. Downloads once, preloads at startup, and runs offline without an API key.",
+      metrics: {
+        latency: "~400 ms warm (M5 Pro benchmark)",
+        accuracy: "Multilingual",
+        cost: "Free (on-device)",
       },
     },
   ],

@@ -119,7 +119,8 @@ fn speech_rate_per_minute(model: &str) -> Option<f64> {
         "qwen3-asr-flash" => Some(0.0021),
 
         // Local models — on-device, no API spend.
-        "parakeet-tdt-0.6b-v2-int8" | "parakeet-tdt-0.6b-v3-int8" => Some(0.0),
+        "parakeet-tdt-0.6b-v2-int8" | "parakeet-tdt-0.6b-v3-int8"
+        | "whisper-large-v3-turbo-local" => Some(0.0),
 
         _ => None,
     }

@@ -34,25 +34,23 @@ pub struct SpeechApiSettings {
 
 pub async fn transcribe(
     client: &reqwest::Client,
-    audio: &[f32],
+    wav_bytes: &[u8],
     language: &str,
     model: &str,
     settings: SpeechApiSettings,
 ) -> AppResult<String> {
-    if audio.is_empty() {
+    if wav_bytes.is_empty() {
         return Ok(String::new());
     }
 
-    let wav_bytes = pcm_to_wav(audio)?;
-
     match model {
         "nova-3" => {
-            transcribe_deepgram(client, &wav_bytes, language, &settings.deepgram_api_key).await
+            transcribe_deepgram(client, wav_bytes, language, &settings.deepgram_api_key).await
         }
         "gpt-transcribe" => {
             transcribe_openai(
                 client,
-                &wav_bytes,
+                wav_bytes,
                 language,
                 model,
                 &settings.openai_api_key,
@@ -62,19 +60,19 @@ pub async fn transcribe(
         "whisper-large-v3" | "whisper-large-v3-turbo" => {
             transcribe_groq(
                 client,
-                &wav_bytes,
+                wav_bytes,
                 language,
                 model,
                 &settings.groq_api_key,
             )
             .await
         }
-        "chirp_3" => transcribe_google_chirp(client, &wav_bytes, language, &settings).await,
+        "chirp_3" => transcribe_google_chirp(client, wav_bytes, language, &settings).await,
         "nvidia-parakeet-tdt-0.6b-v2" | "nvidia-canary-qwen-2.5b" => {
-            transcribe_nvidia(client, &wav_bytes, language, model, &settings).await
+            transcribe_nvidia(client, wav_bytes, language, model, &settings).await
         }
-        "qwen3-asr-flash" => transcribe_alibaba(client, &wav_bytes, language, &settings).await,
-        "doubao-byteplus" => transcribe_doubao(&wav_bytes, language, &settings).await,
+        "qwen3-asr-flash" => transcribe_alibaba(client, wav_bytes, language, &settings).await,
+        "doubao-byteplus" => transcribe_doubao(wav_bytes, language, &settings).await,
         _ => Err(AppError::Config(format!(
             "Unsupported speech model: {}",
             model
@@ -226,7 +224,7 @@ pub async fn validate_nvidia_config(
     }
 }
 
-fn pcm_to_wav(audio: &[f32]) -> AppResult<Vec<u8>> {
+pub fn pcm_to_wav(audio: &[f32]) -> AppResult<Vec<u8>> {
     let mut cursor = Cursor::new(Vec::new());
     let spec = hound::WavSpec {
         channels: 1,

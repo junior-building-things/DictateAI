@@ -5,6 +5,7 @@ use rusqlite::Connection;
 
 use crate::rewrite::local_llm::LocalLlmEngine;
 use crate::transcribe::local::parakeet::ParakeetEngine;
+use crate::transcribe::local::whisper::WhisperEngine;
 
 pub const STATE_IDLE: u8 = 0;
 pub const STATE_RECORDING: u8 = 1;
@@ -20,6 +21,8 @@ pub struct AppState {
     /// `LocalModelSpec.id` so switching between v2 and v3 invalidates the
     /// cache.
     pub parakeet_engine: Mutex<Option<(String, Arc<ParakeetEngine>)>>,
+    /// One persistent native worker, preloaded only while local Whisper is selected.
+    pub whisper_engine: tokio::sync::Mutex<Option<WhisperEngine>>,
     /// Lazily-loaded local LLM (llama.cpp). Keyed by `LocalModelSpec.id` so
     /// the cache is invalidated when the user switches between e.g. Llama 3.2
     /// and Gemma 3.
@@ -45,6 +48,7 @@ impl AppState {
             recording_state: AtomicU8::new(STATE_IDLE),
             run_generation: AtomicU64::new(0),
             parakeet_engine: Mutex::new(None),
+            whisper_engine: tokio::sync::Mutex::new(None),
             local_llm: Mutex::new(None),
             pending_placeholder: Mutex::new(None),
             released_at: Mutex::new(None),

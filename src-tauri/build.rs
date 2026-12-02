@@ -8,6 +8,7 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=objc");
 
         build_apple_fm_helper();
+        build_whisper_helper();
     }
 
     tauri_build::build()
@@ -50,7 +51,7 @@ fn build_apple_fm_helper() {
     if !source.exists() {
         println!("cargo:warning=apple_fm_helper.swift missing; bundling stub");
         write_stub(&bundle_path);
-        sign_apple_fm_helper(&bundle_path);
+        sign_helper(&bundle_path);
         return;
     }
 
@@ -103,15 +104,44 @@ fn build_apple_fm_helper() {
     // of which branch above produced it. Notarization rejects any embedded
     // Mach-O without a Developer ID signature + hardened runtime + secure
     // timestamp. No-op when `APPLE_SIGNING_IDENTITY` isn't set (dev builds).
-    sign_apple_fm_helper(&bundle_path);
+    sign_helper(&bundle_path);
 }
 
-/// Sign the apple-fm-helper executable with the configured Developer ID
+/// Build Whisper separately so its ggml backend cannot conflict with llama.cpp's.
+#[cfg(target_os = "macos")]
+fn build_whisper_helper() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let source = root.join("native/whisper-helper");
+    for file in ["Cargo.toml", "Cargo.lock", "src/main.rs"] {
+        println!("cargo:rerun-if-changed={}", source.join(file).display());
+    }
+    let target = std::env::var("TARGET").unwrap();
+    let target_dir = root.join("target/whisper-helper");
+    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["build", "--release", "--locked", "--jobs", "4", "--target", &target, "--target-dir"])
+        .arg(&target_dir)
+        .arg("--manifest-path")
+        .arg(source.join("Cargo.toml"))
+        .env("CMAKE_BUILD_PARALLEL_LEVEL", "4")
+        .status()
+        .expect("Could not build the native Whisper worker");
+    assert!(status.success(), "Native Whisper worker build failed");
+    let bundle = root.join("binaries/whisper-helper");
+    std::fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+    std::fs::copy(target_dir.join(target).join("release/whisper-helper"), &bundle).unwrap();
+    println!("cargo:rustc-env=WHISPER_HELPER_PATH={}", bundle.display());
+    sign_helper(&bundle);
+}
+
+/// Sign a bundled helper executable with the configured Developer ID
 /// identity, hardened runtime, and a secure timestamp — the three boxes
 /// Apple's notary service checks for every Mach-O inside the bundle.
 /// No-op when `APPLE_SIGNING_IDENTITY` isn't set (development builds).
 #[cfg(target_os = "macos")]
-fn sign_apple_fm_helper(path: &std::path::Path) {
+fn sign_helper(path: &std::path::Path) {
     use std::process::Command;
 
     let Ok(identity) = std::env::var("APPLE_SIGNING_IDENTITY") else {
@@ -136,14 +166,14 @@ fn sign_apple_fm_helper(path: &std::path::Path) {
     match result {
         Ok(out) if out.status.success() => {
             println!(
-                "cargo:warning=Signed apple-fm-helper with identity \"{}\"",
-                identity
+                "cargo:warning=Signed {} with identity \"{}\"",
+                path.display(), identity
             );
         }
         Ok(out) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             println!(
-                "cargo:warning=codesign of apple-fm-helper failed (notarization will reject): {}",
+                "cargo:warning=codesign of helper failed (notarization will reject): {}",
                 stderr.trim()
             );
         }

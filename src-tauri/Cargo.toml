@@ -1,6 +1,6 @@
 [package]
 name = "dictateai"
-version = "1.0.33"
+version = "1.0.34"
 description = "DictateAI desktop app"
 authors = ["you"]
 license = "MIT"

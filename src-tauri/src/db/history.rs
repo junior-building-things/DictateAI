@@ -1,7 +1,31 @@
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::AppResult;
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+pub struct LatencyBreakdown {
+    pub audio_preparation_ms: i64,
+    /// Cloud calls include upload, network travel, server processing, and decoding.
+    /// Local calls include model readiness and inference.
+    pub speech_request_ms: i64,
+    pub rewrite_preparation_ms: i64,
+    pub rewrite_request_ms: i64,
+    pub history_saving_ms: i64,
+    pub text_delivery_ms: i64,
+    pub other_ms: i64,
+}
+
+impl LatencyBreakdown {
+    pub fn measured_ms(&self) -> i64 {
+        self.audio_preparation_ms
+            + self.speech_request_ms
+            + self.rewrite_preparation_ms
+            + self.rewrite_request_ms
+            + self.history_saving_ms
+            + self.text_delivery_ms
+    }
+}
 
 #[derive(Debug, Serialize, Clone)]
 pub struct HistoryEntry {
@@ -22,6 +46,8 @@ pub struct HistoryEntry {
     /// Milliseconds from ending the recording to the text being delivered.
     /// `None` for rows from before this was recorded.
     pub latency_ms: Option<i64>,
+    /// Missing for dictations recorded before per-stage timing was added.
+    pub latency_breakdown: Option<LatencyBreakdown>,
 }
 
 #[derive(Debug, Clone)]
@@ -59,7 +85,7 @@ pub fn get_page(
     let offset = page * per_page;
     let mut stmt = conn.prepare(
         "SELECT id, raw_text, rewritten, model_used, duration_ms, created_at, favorited,
-                tokens, cost_usd, latency_ms
+                tokens, cost_usd, latency_ms, latency_breakdown
          FROM transcription_history
          ORDER BY created_at DESC
          LIMIT ?1 OFFSET ?2",
@@ -78,6 +104,17 @@ pub fn get_page(
                 tokens: row.get(7)?,
                 cost_usd: row.get(8)?,
                 latency_ms: row.get(9)?,
+                latency_breakdown: row
+                    .get::<_, Option<String>>(10)?
+                    .map(|json| serde_json::from_str(&json))
+                    .transpose()
+                    .map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            10,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -85,10 +122,16 @@ pub fn get_page(
     Ok((entries, total))
 }
 
-pub fn set_latency(conn: &Connection, id: i64, latency_ms: i64) -> AppResult<()> {
+pub fn set_latency(
+    conn: &Connection,
+    id: i64,
+    latency_ms: i64,
+    breakdown: Option<&LatencyBreakdown>,
+) -> AppResult<()> {
+    let json = breakdown.map(serde_json::to_string).transpose()?;
     conn.execute(
-        "UPDATE transcription_history SET latency_ms = ?1 WHERE id = ?2",
-        rusqlite::params![latency_ms, id],
+        "UPDATE transcription_history SET latency_ms = ?1, latency_breakdown = ?2 WHERE id = ?3",
+        rusqlite::params![latency_ms, json, id],
     )?;
     Ok(())
 }
