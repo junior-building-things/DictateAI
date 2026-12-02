@@ -49,7 +49,7 @@ pub const PARAKEET_TDT_06B_V3_INT8: LocalModelSpec = LocalModelSpec {
 
 pub const WHISPER_LARGE_V3_TURBO: LocalModelSpec = LocalModelSpec {
     id: "whisper-large-v3-turbo-local",
-    label: "Whisper Large V3 Turbo (local)",
+    label: "whisper-large-v3-turbo (local)",
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
     artifact: LocalArtifact::DirectFile { filename: "model.bin" },
 };

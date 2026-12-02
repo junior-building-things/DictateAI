@@ -593,6 +593,8 @@ async fn run_inner(
     } else {
         rewritten
     };
+    // Apply the same style to every provider, including raw-transcript fallbacks.
+    let rewritten = local_cleanup::normalize_punctuation(&rewritten);
     let model_used = format!("{} + {}", speech_model_used, rewrite_model_used);
 
     // Usage telemetry — drives the Dashboard's Tokens + Cost tiles. Tokens

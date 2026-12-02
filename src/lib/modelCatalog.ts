@@ -113,10 +113,10 @@ const speechCatalog: Record<SpeechProvider, ModelOption[]> = {
       },
     },
     {
-      label: "Whisper Large V3 Turbo (local)",
+      label: "whisper-large-v3-turbo (local)",
       setting: WHISPER_LOCAL_MODEL_ID,
       description:
-        "Whisper Large V3 Turbo on your Mac's GPU. Downloads once, preloads at startup, and runs offline without an API key.",
+        "OpenAI Whisper large-v3-turbo on your Mac's GPU. Downloads once, preloads at startup, and runs offline without an API key.",
       metrics: {
         latency: "~400 ms warm (M5 Pro benchmark)",
         accuracy: "Multilingual",

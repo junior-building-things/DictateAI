@@ -8,7 +8,6 @@ import {
 } from "../../lib/commands";
 import { useI18n } from "../../lib/i18n";
 import { useAppStore } from "../../lib/store";
-import { rewriteModelSettingToLabel, speechModelSettingToLabel } from "../../lib/modelCatalog";
 import { getMicrophonePermissionState, type MicrophonePermissionState } from "../../lib/ui";
 
 /** Window event the Settings → Models tab fires after saving any API key
@@ -151,9 +150,6 @@ export const Dashboard = () => {
     return latencies.reduce((acc, ms) => acc + ms, 0) / latencies.length;
   }, [last7d]);
 
-  const speechLabel = speechModelSettingToLabel(models.speechProvider, models.speechModel);
-  const rewriteLabel = rewriteModelSettingToLabel(models.rewriteProvider, models.rewriteModel);
-
   return (
     <div className="page-scroll">
       <div className="page-body">
@@ -232,12 +228,12 @@ export const Dashboard = () => {
         <div className="hero-foot">
           <span className="meta">
             <Mic2 size={11} strokeWidth={2} />
-            {t("speechLabel")}<span className="v">{speechLabel}</span>
+            {t("speechLabel")}<span className="v">{models.speechModel}</span>
           </span>
           <span className="meta-sep" />
           <span className="meta">
             <Sparkles size={11} strokeWidth={2} />
-            {t("rewriteLabel")}<span className="v">{rewriteLabel}</span>
+            {t("rewriteLabel")}<span className="v">{models.rewriteModel}</span>
           </span>
           <span className="meta-sep" />
           <span className="meta">

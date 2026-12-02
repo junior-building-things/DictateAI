@@ -39,7 +39,7 @@ test("Cerebras Qwen is a rewrite-only model and survives stored-setting normaliz
 test("local Whisper has a distinct speech setting and survives normalization", () => {
   assert.equal(catalog.normalizeSpeechProvider(undefined, catalog.WHISPER_LOCAL_MODEL_ID), "OpenAI");
   const label = catalog.speechModelSettingToLabel("OpenAI", catalog.WHISPER_LOCAL_MODEL_ID);
-  assert.equal(label, "Whisper Large V3 Turbo (local)");
+  assert.equal(label, "whisper-large-v3-turbo (local)");
   assert.equal(catalog.speechModelLabelToSetting("OpenAI", label), catalog.WHISPER_LOCAL_MODEL_ID);
   assert.equal(catalog.DEFAULT_SPEECH_PROVIDER, "Groq");
   assert.equal(catalog.defaultSpeechModel(), "whisper-large-v3");
@@ -88,6 +88,37 @@ function screen(initialModels = {}) {
   };
 }
 
+function homeMarkup(models) {
+  const { Dashboard } = load("../src/app/pages/Dashboard.tsx", {
+    "react-router": { useNavigate: () => () => {} },
+    "../../lib/commands": {},
+    "../../lib/modelCatalog": catalog,
+    "../../lib/ui": {},
+    "../../lib/i18n": { useI18n: () => ({ t: (key) => key }) },
+    "../../lib/store": {
+      useAppStore: () => ({
+        models,
+        history: [],
+        hotkeySettings: { hotkey: "Right Option", mode: "hold" },
+        setHotkeySettings: async () => {},
+      }),
+    },
+  });
+  return renderToStaticMarkup(React.createElement(Dashboard));
+}
+
+test("Home shows selected local Whisper instead of OpenAI's cloud default", () => {
+  const app = screen({
+    speechProvider: "OpenAI",
+    speechModel: "whisper-large-v3-turbo (local)",
+    rewriteProvider: "Cerebras",
+    rewriteModel: "qwen-3.8-27b",
+  });
+  const markup = homeMarkup(app.models);
+  assert(markup.includes('speechLabel<span class="v">whisper-large-v3-turbo (local)</span>'));
+  assert(!markup.includes("gpt-transcribe"));
+});
+
 test("Cerebras selection shows its own key field, not Groq or Alibaba", () => {
   const app = screen({
     speechProvider: "NVIDIA",
@@ -104,7 +135,7 @@ test("Cerebras selection shows its own key field, not Groq or Alibaba", () => {
 test("local Whisper selection shows its download instead of a speech API key", () => {
   const app = screen({
     speechProvider: "OpenAI",
-    speechModel: "Whisper Large V3 Turbo (local)",
+    speechModel: "whisper-large-v3-turbo (local)",
   });
   const markup = app.render();
   assert(markup.includes(`data-local-model="${catalog.WHISPER_LOCAL_MODEL_ID}"`));
@@ -132,6 +163,7 @@ for (const [kind, providers, getOptions, index] of [
           const selected = dropdown.options.find((entry) => entry.value === dropdown.value);
           assert.equal(selected.label, `${provider} \u2014 ${option.label}`);
           assert(markup.includes(`${provider} \u2014 ${option.label}`));
+          assert(homeMarkup(current.models).includes(`${kind}Label<span class="v">${option.label}</span>`));
         }
       });
     }

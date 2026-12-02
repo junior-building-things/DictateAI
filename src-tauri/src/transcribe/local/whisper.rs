@@ -144,7 +144,7 @@ fn model_path(app: &AppHandle) -> AppResult<PathBuf> {
     let path = direct_file_path(&dir, &WHISPER_LARGE_V3_TURBO).unwrap();
     if !model_complete(&path) {
         return Err(AppError::Config(
-            "Download Whisper Large V3 Turbo in Settings > Models first.".into(),
+            "Download whisper-large-v3-turbo (local) in Settings > Models first.".into(),
         ));
     }
     Ok(path)
