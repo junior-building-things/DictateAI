@@ -39,10 +39,25 @@ test("Cerebras Qwen is a rewrite-only model and survives stored-setting normaliz
 test("local Whisper has a distinct speech setting and survives normalization", () => {
   assert.equal(catalog.normalizeSpeechProvider(undefined, catalog.WHISPER_LOCAL_MODEL_ID), "OpenAI");
   const label = catalog.speechModelSettingToLabel("OpenAI", catalog.WHISPER_LOCAL_MODEL_ID);
-  assert.equal(label, "whisper-large-v3-turbo (local)");
+  assert.equal(label, "whisper-large-v3-turbo");
   assert.equal(catalog.speechModelLabelToSetting("OpenAI", label), catalog.WHISPER_LOCAL_MODEL_ID);
   assert.equal(catalog.DEFAULT_SPEECH_PROVIDER, "Groq");
   assert.equal(catalog.defaultSpeechModel(), "whisper-large-v3");
+});
+
+test("Alibaba is rewrite-only and old speech selections normalize to Groq Whisper", () => {
+  assert(!catalog.speechProviderOptions.includes("Alibaba"));
+  assert(catalog.rewriteProviderOptions.includes("Alibaba"));
+  for (const setting of ["qwen3-asr-flash", "alibaba-qwen3-asr-flash"]) {
+    const provider = catalog.normalizeSpeechProvider("Alibaba", setting);
+    assert.equal(provider, "Groq");
+    assert.equal(catalog.speechModelSettingToLabel(provider, setting), "whisper-large-v3-turbo");
+  }
+});
+
+test("Whisper package copy matches Parakeet's short disk-size format", () => {
+  const translations = readFileSync(path.join(__dirname, "../src/lib/i18n.tsx"), "utf8");
+  assert(translations.includes('whisperSizeDesc: "1.6 GB on disk."'));
 });
 
 // Render the real page and dropdowns with only app state and desktop services replaced.
@@ -110,12 +125,12 @@ function homeMarkup(models) {
 test("Home shows selected local Whisper instead of OpenAI's cloud default", () => {
   const app = screen({
     speechProvider: "OpenAI",
-    speechModel: "whisper-large-v3-turbo (local)",
+    speechModel: "whisper-large-v3-turbo",
     rewriteProvider: "Cerebras",
     rewriteModel: "qwen-3.8-27b",
   });
   const markup = homeMarkup(app.models);
-  assert(markup.includes('speechLabel<span class="v">whisper-large-v3-turbo (local)</span>'));
+  assert(markup.includes('speechLabel<span class="v">whisper-large-v3-turbo</span>'));
   assert(!markup.includes("gpt-transcribe"));
 });
 
@@ -135,13 +150,14 @@ test("Cerebras selection shows its own key field, not Groq or Alibaba", () => {
 test("local Whisper selection shows its download instead of a speech API key", () => {
   const app = screen({
     speechProvider: "OpenAI",
-    speechModel: "whisper-large-v3-turbo (local)",
+    speechModel: "whisper-large-v3-turbo",
   });
   const markup = app.render();
   assert(markup.includes(`data-local-model="${catalog.WHISPER_LOCAL_MODEL_ID}"`));
   assert(markup.includes("whisperSizeDesc"));
   assert(!markup.includes("openAiApiKeyLabel"));
   assert(!markup.includes("groqApiKeyLabel"));
+  assert(!markup.includes("(local)"));
 });
 
 for (const [kind, providers, getOptions, index] of [

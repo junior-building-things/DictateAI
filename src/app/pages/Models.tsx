@@ -355,15 +355,12 @@ export const Models = () => {
           setGoogleRegion={setGoogleRegion}
           openAiKey={openAiKey}
           setOpenAiKey={setOpenAiKey}
-          alibabaKey={alibabaKey}
-          setAlibabaKey={setAlibabaKey}
           speechGroqKey={speechGroqKey}
           setSpeechGroqKey={setSpeechGroqKey}
           action={action}
           saveDeepgram={saveDeepgram}
           saveGoogleSpeech={saveGoogleSpeech}
           saveOpenAi={saveOpenAi}
-          saveAlibaba={saveAlibaba}
           saveSpeechGroq={saveSpeechGroq}
         />}
       </div>
@@ -531,15 +528,12 @@ function SpeechKeyRow(props: {
   setGoogleRegion: (v: string) => void;
   openAiKey: string;
   setOpenAiKey: (v: string) => void;
-  alibabaKey: string;
-  setAlibabaKey: (v: string) => void;
   speechGroqKey: string;
   setSpeechGroqKey: (v: string) => void;
   action: string | null;
   saveDeepgram: () => Promise<void>;
   saveGoogleSpeech: () => Promise<void>;
   saveOpenAi: () => Promise<void>;
-  saveAlibaba: () => Promise<void>;
   saveSpeechGroq: () => Promise<void>;
 }) {
   const { t } = useI18n();
@@ -568,18 +562,6 @@ function SpeechKeyRow(props: {
           onChange={props.setOpenAiKey}
           busy={props.action === "save-openai"}
           onSave={() => void props.saveOpenAi()}
-        />
-      );
-    case "Alibaba":
-      return (
-        <KeyRow
-          label={t("alibabaApiKeyLabel")}
-          description={t("keychainDesc")}
-          placeholder="sk-..."
-          value={props.alibabaKey}
-          onChange={props.setAlibabaKey}
-          busy={props.action === "save-alibaba"}
-          onSave={() => void props.saveAlibaba()}
         />
       );
     case "Groq":

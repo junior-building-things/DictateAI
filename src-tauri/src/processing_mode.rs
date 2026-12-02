@@ -39,7 +39,6 @@ pub fn resolve(app: &AppHandle, state: &AppState) -> Option<ModeResolution> {
         deepgram_api_key,
         google_api_key,
         google_project_id,
-        alibaba_api_key,
         openai_api_key,
         groq_api_key,
         doubao_access_token,
@@ -52,7 +51,6 @@ pub fn resolve(app: &AppHandle, state: &AppState) -> Option<ModeResolution> {
             settings::get(&db, "speech_deepgram_api_key").unwrap_or_default(),
             settings::get(&db, "speech_google_api_key").unwrap_or_default(),
             settings::get(&db, "speech_google_project_id").unwrap_or_default(),
-            settings::get(&db, "alibaba_api_key").unwrap_or_default(),
             settings::get(&db, "speech_openai_api_key").unwrap_or_default(),
             settings::get(&db, "speech_groq_api_key").unwrap_or_default(),
             settings::get(&db, "speech_doubao_access_token").unwrap_or_default(),
@@ -66,7 +64,6 @@ pub fn resolve(app: &AppHandle, state: &AppState) -> Option<ModeResolution> {
         "gpt-transcribe" => !openai_api_key.trim().is_empty(),
         "whisper-large-v3" | "whisper-large-v3-turbo" => !groq_api_key.trim().is_empty(),
         "chirp_3" => !google_api_key.trim().is_empty() && !google_project_id.trim().is_empty(),
-        "qwen3-asr-flash" => !alibaba_api_key.trim().is_empty(),
         "doubao-byteplus" => {
             !doubao_access_token.trim().is_empty() && !doubao_app_id.trim().is_empty()
         }

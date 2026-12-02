@@ -31,13 +31,6 @@ pub fn available_models(_language: &str) -> Vec<ModelInfo> {
             size_mb: 0,
         },
         ModelInfo {
-            name: "qwen3-asr-flash".into(),
-            label: "Alibaba".into(),
-            description: "Alibaba Qwen3 ASR Flash transcription.".into(),
-            filename: "".into(),
-            size_mb: 0,
-        },
-        ModelInfo {
             name: "parakeet-tdt-0.6b-v2-int8".into(),
             label: "Local (Parakeet v2)".into(),
             description: "On-device NVIDIA Parakeet TDT 0.6B v2 (int8) via sherpa-onnx. Runs offline with Metal acceleration on Apple Silicon."

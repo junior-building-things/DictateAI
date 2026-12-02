@@ -112,10 +112,6 @@ async fn run_inner(
                     .unwrap_or_else(|_| "us".into()),
                 nvidia_base_url: settings::get(&db, "speech_nvidia_base_url").unwrap_or_default(),
                 nvidia_api_key: settings::get(&db, "speech_nvidia_api_key").unwrap_or_default(),
-                alibaba_api_key: settings::get(&db, "alibaba_api_key").unwrap_or_default(),
-                alibaba_base_url: settings::get(&db, "alibaba_base_url").unwrap_or_else(|_| {
-                    "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into()
-                }),
                 doubao_access_token: settings::get(&db, "speech_doubao_access_token")
                     .unwrap_or_default(),
                 doubao_app_id: settings::get(&db, "speech_doubao_app_id").unwrap_or_default(),

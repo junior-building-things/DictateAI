@@ -25,8 +25,6 @@ pub struct SpeechApiSettings {
     pub google_region: String,
     pub nvidia_base_url: String,
     pub nvidia_api_key: String,
-    pub alibaba_api_key: String,
-    pub alibaba_base_url: String,
     pub doubao_access_token: String,
     pub doubao_app_id: String,
     pub doubao_cluster: String,
@@ -71,7 +69,6 @@ pub async fn transcribe(
         "nvidia-parakeet-tdt-0.6b-v2" | "nvidia-canary-qwen-2.5b" => {
             transcribe_nvidia(client, wav_bytes, language, model, &settings).await
         }
-        "qwen3-asr-flash" => transcribe_alibaba(client, wav_bytes, language, &settings).await,
         "doubao-byteplus" => transcribe_doubao(wav_bytes, language, &settings).await,
         _ => Err(AppError::Config(format!(
             "Unsupported speech model: {}",
@@ -165,8 +162,6 @@ pub async fn validate_google_speech_config(
         },
         nvidia_base_url: String::new(),
         nvidia_api_key: String::new(),
-        alibaba_api_key: String::new(),
-        alibaba_base_url: String::new(),
         doubao_access_token: String::new(),
         doubao_app_id: String::new(),
         doubao_cluster: String::new(),
@@ -596,76 +591,6 @@ async fn transcribe_nvidia(
     Ok(parsed.text.trim().to_string())
 }
 
-async fn transcribe_alibaba(
-    client: &reqwest::Client,
-    wav_bytes: &[u8],
-    language: &str,
-    settings: &SpeechApiSettings,
-) -> AppResult<String> {
-    if settings.alibaba_api_key.trim().is_empty() {
-        return Err(AppError::Config(
-            "Alibaba speech requires alibaba_api_key in settings.".into(),
-        ));
-    }
-
-    let endpoint = join_endpoint(&settings.alibaba_base_url, "/chat/completions");
-    let data = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
-    let request = serde_json::json!({
-        "model": "qwen3-asr-flash",
-        "stream": false,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "input_audio",
-                        "input_audio": {
-                            "data": format!("data:audio/wav;base64,{}", data),
-                            "format": "wav"
-                        }
-                    },
-                    {
-                        "type": "text",
-                        "text": "Transcribe this audio and return only the transcript."
-                    }
-                ]
-            }
-        ],
-        "asr_options": {
-            "language": language
-        }
-    });
-
-    let response = client
-        .post(endpoint)
-        .bearer_auth(settings.alibaba_api_key.trim())
-        .json(&request)
-        .send()
-        .await
-        .map_err(|e| {
-            AppError::Transcription(format!("Alibaba transcription request failed: {}", e))
-        })?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(AppError::Transcription(format!(
-            "Alibaba transcription API returned {}: {}",
-            status, body
-        )));
-    }
-
-    let parsed: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|e| AppError::Transcription(format!("Failed to parse Alibaba response: {}", e)))?;
-
-    extract_compatible_text(&parsed)
-        .map(|text| text.trim().to_string())
-        .filter(|text| !text.is_empty())
-        .ok_or_else(|| AppError::Transcription("Alibaba returned empty transcription.".into()))
-}
-
 async fn transcribe_doubao(
     wav_bytes: &[u8],
     language: &str,
@@ -862,28 +787,6 @@ fn join_endpoint(base_url: &str, suffix: &str) -> String {
     } else {
         format!("{}/{}", trimmed, suffix)
     }
-}
-
-fn extract_compatible_text(value: &serde_json::Value) -> Option<String> {
-    let content = value.pointer("/choices/0/message/content")?;
-    if let Some(text) = content.as_str() {
-        return Some(text.to_string());
-    }
-
-    content.as_array().map(|parts| {
-        parts
-            .iter()
-            .filter_map(|part| {
-                part.get("text")
-                    .and_then(serde_json::Value::as_str)
-                    .or_else(|| {
-                        part.pointer("/text/value")
-                            .and_then(serde_json::Value::as_str)
-                    })
-            })
-            .collect::<Vec<_>>()
-            .join("")
-    })
 }
 
 fn language_to_bcp47(code: &str) -> &str {

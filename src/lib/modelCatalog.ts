@@ -1,4 +1,4 @@
-export type SpeechProvider = "Alibaba" | "Deepgram" | "Groq" | "NVIDIA" | "OpenAI";
+export type SpeechProvider = "Deepgram" | "Groq" | "NVIDIA" | "OpenAI";
 export type RewriteProvider = "Alibaba" | "Apple" | "Cerebras" | "Google" | "Groq" | "OpenAI";
 
 /// Local-engine model IDs that pair with on-device speech/rewrite options.
@@ -28,18 +28,6 @@ export const DEFAULT_SPEECH_PROVIDER: SpeechProvider = "Groq";
 export const DEFAULT_REWRITE_PROVIDER: RewriteProvider = "Google";
 
 const speechCatalog: Record<SpeechProvider, ModelOption[]> = {
-  Alibaba: [
-    {
-      label: "qwen3-asr-flash",
-      setting: "qwen3-asr-flash",
-      description: "Alibaba Model Studio ASR through the OpenAI-compatible chat endpoint.",
-      metrics: {
-        latency: "90-120 ms TTFT",
-        accuracy: "3-6% WER",
-        cost: "$0.0021/min",
-      },
-    },
-  ],
   Deepgram: [
     {
       label: "nova-3",
@@ -113,7 +101,7 @@ const speechCatalog: Record<SpeechProvider, ModelOption[]> = {
       },
     },
     {
-      label: "whisper-large-v3-turbo (local)",
+      label: "whisper-large-v3-turbo",
       setting: WHISPER_LOCAL_MODEL_ID,
       description:
         "OpenAI Whisper large-v3-turbo on your Mac's GPU. Downloads once, preloads at startup, and runs offline without an API key.",
@@ -242,7 +230,8 @@ const legacySpeechAliases: Record<string, string> = {
   // OpenAI shut these down on 2027-02-26.
   "gpt-4o-transcribe": "gpt-transcribe",
   "gpt-4o-mini-transcribe": "gpt-transcribe",
-  "alibaba-qwen3-asr-flash": "qwen3-asr-flash",
+  "alibaba-qwen3-asr-flash": "whisper-large-v3-turbo",
+  "qwen3-asr-flash": "whisper-large-v3-turbo",
   "nvidia-parakeet-tdt-0.6b-v2": firstSpeechSetting(DEFAULT_SPEECH_PROVIDER),
   "nvidia-canary-qwen-2.5b": firstSpeechSetting(DEFAULT_SPEECH_PROVIDER),
   "Local On-Device Speech": firstSpeechSetting(DEFAULT_SPEECH_PROVIDER),

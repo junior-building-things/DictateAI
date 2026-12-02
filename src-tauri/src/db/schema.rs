@@ -122,9 +122,15 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
             WHERE key = 'speech_model'
               AND value = 'google-chirp-3';
 
-        UPDATE settings SET value = 'qwen3-asr-flash'
+        -- Alibaba speech was removed; keep provider and model consistent.
+        UPDATE settings SET value = 'Groq'
+            WHERE key = 'speech_provider'
+              AND (SELECT value FROM settings WHERE key = 'speech_model')
+                  IN ('qwen3-asr-flash', 'alibaba-qwen3-asr-flash');
+
+        UPDATE settings SET value = 'whisper-large-v3-turbo'
             WHERE key = 'speech_model'
-              AND value = 'alibaba-qwen3-asr-flash';
+              AND value IN ('qwen3-asr-flash', 'alibaba-qwen3-asr-flash');
 
         UPDATE settings SET value = 'Google'
             WHERE key = 'rewrite_provider'
@@ -291,6 +297,25 @@ mod tests {
     fn local_parakeet_provider_survives_relaunch() {
         assert_eq!(provider_after_migrations("parakeet-tdt-0.6b-v2-int8"), "NVIDIA");
         assert_eq!(provider_after_migrations("parakeet-tdt-0.6b-v3-int8"), "NVIDIA");
+    }
+
+    #[test]
+    fn retired_alibaba_speech_migrates_without_changing_alibaba_rewrite() {
+        for model in ["qwen3-asr-flash", "alibaba-qwen3-asr-flash"] {
+            let conn = Connection::open_in_memory().unwrap();
+            run_migrations(&conn).unwrap();
+            conn.execute("UPDATE settings SET value = 'Alibaba' WHERE key IN ('speech_provider', 'rewrite_provider')", []).unwrap();
+            conn.execute("UPDATE settings SET value = ?1 WHERE key = 'speech_model'", [model]).unwrap();
+            conn.execute("UPDATE settings SET value = 'qwen2.5-7b-instruct' WHERE key = 'rewrite_model'", []).unwrap();
+            run_migrations(&conn).unwrap();
+            let get = |key: &str| -> String {
+                conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| row.get(0)).unwrap()
+            };
+            assert_eq!(get("speech_provider"), "Groq");
+            assert_eq!(get("speech_model"), "whisper-large-v3-turbo");
+            assert_eq!(get("rewrite_provider"), "Alibaba");
+            assert_eq!(get("rewrite_model"), "qwen2.5-7b-instruct");
+        }
     }
 
     #[test]
