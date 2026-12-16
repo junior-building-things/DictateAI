@@ -11,7 +11,7 @@
 //!
 //! When right-Option goes down we enter `Held { cancelled: false, ... }`.
 //! Any other key pressed while we're in that state flips `cancelled = true`
-//! and, in hold-mode, aborts the in-flight recording — so right-Option
+//! and aborts any recording started on that key-down — so right-Option
 //! continues to work as a normal modifier for character input (option-L for
 //! ¬, etc.). When right-Option goes up we dispatch based on cancellation
 //! status and the user's hotkey_mode setting:
@@ -19,16 +19,17 @@
 //!   | mode    | clean release           | cancelled release |
 //!   |---------|-------------------------|-------------------|
 //!   | hold    | stop + run pipeline     | already aborted   |
-//!   | toggle  | toggle (start or stop)  | no-op             |
+//!   | toggle  | keep starting / stop    | already aborted   |
 //!
-//! In hold-mode the recording starts on the press itself (so the user can
-//! talk immediately); in toggle-mode nothing happens until release, since
-//! we have to wait to see whether it's a cancellation or a real tap.
+//! In both modes, starting from idle begins recording on key-down so the
+//! mic opens during the tap rather than after release. In toggle mode the
+//! `"Listening..."` placeholder waits for clean release so modifier combos
+//! never type into the focused field.
 
 #![cfg(target_os = "macos")]
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use block::ConcreteBlock;
 use objc::runtime::Object;
@@ -75,9 +76,102 @@ struct HeldInfo {
     #[allow(dead_code)] // kept for future logging / metrics
     started_at: Instant,
     cancelled: bool,
-    /// Whether on_pressed was called when this hold began. Only true in
-    /// hold-mode; toggle-mode defers all action to release.
-    recording: bool,
+    /// Whether this key-down started a new recording (either hold-mode or the
+    /// opening tap of toggle-mode). If cancelled by another key, we abort it.
+    started_on_down: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppActivity {
+    Idle,
+    Recording,
+    Busy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownAction {
+    TrackOnly,
+    StartHold,
+    StartToggle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpAction {
+    None,
+    StopAndProcess,
+    ScheduleTogglePlaceholder,
+    StartToggleFallback,
+}
+
+fn app_activity(app_state: &AppState) -> AppActivity {
+    if app_state.is_recording() {
+        AppActivity::Recording
+    } else if app_state.is_idle() {
+        AppActivity::Idle
+    } else {
+        AppActivity::Busy
+    }
+}
+
+fn decide_down(
+    st: &mut MonitorState,
+    mode: &str,
+    activity: AppActivity,
+) -> Option<DownAction> {
+    if st.held.is_some() {
+        // Autorepeat or duplicate flagsChanged. Ignore — we're already tracking.
+        return None;
+    }
+    let (started_on_down, action) = match (mode, activity) {
+        ("hold", AppActivity::Idle) => (true, DownAction::StartHold),
+        (_, AppActivity::Idle) => (true, DownAction::StartToggle),
+        _ => (false, DownAction::TrackOnly),
+    };
+    st.held = Some(HeldInfo {
+        started_at: Instant::now(),
+        cancelled: false,
+        started_on_down,
+    });
+    Some(action)
+}
+
+fn decide_cancel(st: &mut MonitorState) -> bool {
+    let Some(info) = st.held.as_mut() else {
+        return false;
+    };
+    if info.cancelled {
+        return false;
+    }
+    info.cancelled = true;
+    let should_abort = info.started_on_down;
+    info.started_on_down = false;
+    should_abort
+}
+
+fn decide_up(st: &mut MonitorState, mode: &str, activity: AppActivity) -> Option<(HeldInfo, UpAction)> {
+    let info = st.held.take()?;
+    let action = if info.cancelled {
+        UpAction::None
+    } else if mode == "hold" {
+        if info.started_on_down {
+            UpAction::StopAndProcess
+        } else {
+            UpAction::None
+        }
+    } else if info.started_on_down {
+        if activity == AppActivity::Recording {
+            UpAction::ScheduleTogglePlaceholder
+        } else {
+            UpAction::None
+        }
+    } else if activity == AppActivity::Recording {
+        UpAction::StopAndProcess
+    } else if activity == AppActivity::Idle {
+        UpAction::StartToggleFallback
+    } else {
+        UpAction::None
+    };
+    Some((info, action))
 }
 
 impl Default for RightOptionMonitor {
@@ -218,46 +312,48 @@ fn on_right_option_down(app: &AppHandle, state: &Arc<Mutex<MonitorState>>) {
     let app_state = app.state::<AppState>();
     let hk = app.state::<HotkeyState>();
 
-    let recording = {
+    let Some(action) = ({
         let mut st = state.lock().unwrap();
-        if st.held.is_some() {
-            // Autorepeat or duplicate flagsChanged. Ignore — we're already tracking.
-            return;
-        }
-        if mode == "hold" {
-            // Start recording immediately so the user can begin speaking
-            // without latency. If they press another key during the hold,
-            // `mark_cancelled` will abort it.
-            handler::on_pressed(app, &hk, &app_state);
-            st.held = Some(HeldInfo {
-                started_at: Instant::now(),
-                cancelled: false,
-                recording: true,
-            });
-            true
-        } else {
-            // Toggle-mode: don't fire until we see the release (so we can
-            // distinguish "intentional tap" from "modifier+key combo").
-            st.held = Some(HeldInfo {
-                started_at: Instant::now(),
-                cancelled: false,
-                recording: false,
-            });
-            false
-        }
+        decide_down(&mut st, &mode, app_activity(&app_state))
+    }) else {
+        return;
     };
+
+    let started_recording = match action {
+        DownAction::StartHold => {
+            handler::on_pressed(app, &hk, &app_state);
+            app_state.is_recording()
+        }
+        DownAction::StartToggle => {
+            // Start capturing on key-down so the mic wakes up during the tap;
+            // defer the placeholder until key-up confirms it wasn't a combo.
+            handler::on_pressed_without_placeholder(app, &hk, &app_state);
+            app_state.is_recording()
+        }
+        DownAction::TrackOnly => false,
+    };
+
+    if !started_recording && matches!(action, DownAction::StartHold | DownAction::StartToggle) {
+        if let Some(info) = state.lock().unwrap().held.as_mut() {
+            info.started_on_down = false;
+        }
+    }
+
     log::info!(
         "Right-Option DOWN (mode={}, started_recording={})",
-        mode, recording
+        mode, started_recording
     );
 }
 
 fn on_right_option_up(app: &AppHandle, state: &Arc<Mutex<MonitorState>>) {
-    let info_opt = {
+    let mode = hotkey_mode(app);
+    let app_state = app.state::<AppState>();
+    let hk = app.state::<HotkeyState>();
+
+    let Some((info, action)) = ({
         let mut st = state.lock().unwrap();
-        st.held.take()
-    };
-    let Some(info) = info_opt else {
+        decide_up(&mut st, &mode, app_activity(&app_state))
+    }) else {
         // Got an UP without a recorded DOWN — probably the monitor was
         // installed mid-press. Ignore.
         return;
@@ -270,53 +366,38 @@ fn on_right_option_up(app: &AppHandle, state: &Arc<Mutex<MonitorState>>) {
         return;
     }
 
-    let mode = hotkey_mode(app);
-    log::info!("Right-Option UP (mode={}, was_recording={})", mode, info.recording);
-    let app_state = app.state::<AppState>();
-    let hk = app.state::<HotkeyState>();
+    log::info!(
+        "Right-Option UP (mode={}, started_on_down={}, action={:?})",
+        mode,
+        info.started_on_down,
+        action
+    );
 
-    match mode.as_str() {
-        "hold" => {
-            // Normal stop + process.
-            if info.recording {
-                if let Some(audio_data) = handler::on_released(app, &hk, &app_state) {
-                    let app_clone = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        handler::finalize_recording(app_clone, audio_data).await;
-                    });
-                }
+    match action {
+        UpAction::StopAndProcess => {
+            if let Some(audio_data) = handler::on_released(app, &hk, &app_state) {
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    handler::finalize_recording(app_clone, audio_data).await;
+                });
             }
         }
-        _ => {
-            // Toggle: if idle, start; if recording, stop + process.
-            if app_state.is_recording() {
-                if let Some(audio_data) = handler::on_released(app, &hk, &app_state) {
-                    let app_clone = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        handler::finalize_recording(app_clone, audio_data).await;
-                    });
-                }
-            } else if app_state.is_idle() {
-                handler::on_pressed(app, &hk, &app_state);
-            }
+        UpAction::ScheduleTogglePlaceholder => {
+            // Right-Option is already released here, so only a brief settle
+            // delay is needed before typing the placeholder.
+            handler::schedule_recording_placeholder(app, &app_state, Duration::from_millis(50));
         }
+        UpAction::StartToggleFallback => {
+            handler::on_pressed(app, &hk, &app_state);
+        }
+        UpAction::None => {}
     }
 }
 
 fn mark_cancelled(app: &AppHandle, state: &Arc<Mutex<MonitorState>>) {
     let should_abort = {
         let mut st = state.lock().unwrap();
-        if let Some(info) = st.held.as_mut() {
-            if info.cancelled {
-                return; // already cancelled
-            }
-            info.cancelled = true;
-            let was_recording = info.recording;
-            info.recording = false;
-            was_recording
-        } else {
-            return;
-        }
+        decide_cancel(&mut st)
     };
     if should_abort {
         let hk = app.state::<HotkeyState>();
@@ -329,4 +410,84 @@ fn hotkey_mode(app: &AppHandle) -> String {
     let app_state = app.state::<AppState>();
     let db = app_state.db.lock().unwrap();
     settings::get(&db, "hotkey_mode").unwrap_or_else(|_| "hold".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_starts_on_key_down_and_stops_on_second_tap() {
+        let mut st = MonitorState::default();
+        assert_eq!(
+            decide_down(&mut st, "toggle", AppActivity::Idle),
+            Some(DownAction::StartToggle)
+        );
+        // Duplicate flagsChanged while held is ignored.
+        assert_eq!(decide_down(&mut st, "toggle", AppActivity::Recording), None);
+        // Clean release keeps recording and schedules the placeholder.
+        assert_eq!(
+            decide_up(&mut st, "toggle", AppActivity::Recording).map(|(_, a)| a),
+            Some(UpAction::ScheduleTogglePlaceholder)
+        );
+
+        // Second tap stops and processes on release.
+        assert_eq!(
+            decide_down(&mut st, "toggle", AppActivity::Recording),
+            Some(DownAction::TrackOnly)
+        );
+        assert_eq!(
+            decide_up(&mut st, "toggle", AppActivity::Recording).map(|(_, a)| a),
+            Some(UpAction::StopAndProcess)
+        );
+    }
+
+    #[test]
+    fn toggle_modifier_combo_aborts_start_tap_without_affecting_active_recording() {
+        let mut st = MonitorState::default();
+        assert_eq!(
+            decide_down(&mut st, "toggle", AppActivity::Idle),
+            Some(DownAction::StartToggle)
+        );
+        assert!(decide_cancel(&mut st));
+        assert!(!decide_cancel(&mut st));
+        assert_eq!(
+            decide_up(&mut st, "toggle", AppActivity::Idle).map(|(_, a)| a),
+            Some(UpAction::None)
+        );
+
+        // Modifier combo while already recording must not abort or stop it.
+        assert_eq!(
+            decide_down(&mut st, "toggle", AppActivity::Recording),
+            Some(DownAction::TrackOnly)
+        );
+        assert!(!decide_cancel(&mut st));
+        assert_eq!(
+            decide_up(&mut st, "toggle", AppActivity::Recording).map(|(_, a)| a),
+            Some(UpAction::None)
+        );
+    }
+
+    #[test]
+    fn hold_starts_on_down_stops_on_up_and_aborts_on_cancel() {
+        let mut st = MonitorState::default();
+        assert_eq!(
+            decide_down(&mut st, "hold", AppActivity::Idle),
+            Some(DownAction::StartHold)
+        );
+        assert_eq!(
+            decide_up(&mut st, "hold", AppActivity::Recording).map(|(_, a)| a),
+            Some(UpAction::StopAndProcess)
+        );
+
+        assert_eq!(
+            decide_down(&mut st, "hold", AppActivity::Idle),
+            Some(DownAction::StartHold)
+        );
+        assert!(decide_cancel(&mut st));
+        assert_eq!(
+            decide_up(&mut st, "hold", AppActivity::Idle).map(|(_, a)| a),
+            Some(UpAction::None)
+        );
+    }
 }

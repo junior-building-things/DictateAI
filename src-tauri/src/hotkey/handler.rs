@@ -44,6 +44,27 @@ impl HotkeyState {
 }
 
 pub fn on_pressed(app: &AppHandle, hotkey_state: &HotkeyState, app_state: &AppState) {
+    start_recording(app, hotkey_state, app_state, true);
+}
+
+/// Start recording immediately without typing the toggle-mode placeholder yet.
+/// Used by `right_option` in toggle mode so audio capture begins on key-down
+/// while deferring the `"Listening..."` placeholder until key-up confirms the
+/// press wasn't a modifier combo.
+pub fn on_pressed_without_placeholder(
+    app: &AppHandle,
+    hotkey_state: &HotkeyState,
+    app_state: &AppState,
+) {
+    start_recording(app, hotkey_state, app_state, false);
+}
+
+fn start_recording(
+    app: &AppHandle,
+    hotkey_state: &HotkeyState,
+    app_state: &AppState,
+    with_placeholder: bool,
+) {
     // Only start if we're idle
     if !app_state.is_idle() {
         return;
@@ -99,6 +120,19 @@ pub fn on_pressed(app: &AppHandle, hotkey_state: &HotkeyState, app_state: &AppSt
     // early in hold mode.
     schedule_max_duration_autostop(app, app_state, press_instant);
 
+    if with_placeholder {
+        schedule_recording_placeholder(app, app_state, Duration::from_millis(200));
+    }
+}
+
+/// Type the toggle-mode `"Listening..."` placeholder into the focused field
+/// after `delay`. Best-effort: skipped when auto-paste is off, in hold mode,
+/// or if recording stops before `delay` elapses.
+pub fn schedule_recording_placeholder(
+    app: &AppHandle,
+    app_state: &AppState,
+    delay: Duration,
+) {
     // Type the 🎙️ recording placeholder into the focused field if
     // auto-paste is on. On hotkey release we swap it for ✏️ (processing),
     // and the pipeline replaces that with the final rewrite — or deletes
@@ -133,7 +167,7 @@ pub fn on_pressed(app: &AppHandle, hotkey_state: &HotkeyState, app_state: &AppSt
             // keystrokes — otherwise the OS hotkey grab swallows them.
             // 100ms tested as not enough; 200ms is the empirical minimum
             // that works reliably across human tap durations.
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::sleep(delay).await;
             let state = app_for_placeholder.state::<AppState>();
             if !state.is_recording() {
                 return;
