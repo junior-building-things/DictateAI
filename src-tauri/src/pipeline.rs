@@ -20,6 +20,25 @@ use crate::transcribe::local::parakeet::{ParakeetEngine, ParakeetModelPaths};
 
 const API_SPEECH_TIMEOUT_SECONDS: u64 = 15;
 const API_REWRITE_TIMEOUT_SECONDS: u64 = 15;
+const SILENCE_PEAK_THRESHOLD: f32 = 0.001;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AudioSignal {
+    Speech,
+    Silent,
+    NoInput,
+}
+
+fn classify_audio_signal(audio: &[f32]) -> AudioSignal {
+    let max_amp = audio.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+    if max_amp == 0.0 {
+        AudioSignal::NoInput
+    } else if max_amp < SILENCE_PEAK_THRESHOLD {
+        AudioSignal::Silent
+    } else {
+        AudioSignal::Speech
+    }
+}
 
 pub async fn run(app: AppHandle, audio_data: Vec<f32>) -> AppResult<()> {
     let state = app.state::<AppState>();
@@ -79,6 +98,19 @@ async fn run_inner(
 
     // Normalize audio to ensure good signal level for transcription.
     let audio_preparation_started_at = Instant::now();
+    match classify_audio_signal(&audio_data) {
+        AudioSignal::NoInput => {
+            return Err(AppError::Audio(
+                "No microphone audio received. Check Microphone permission in System Settings, or restart DictateAI if it just updated."
+                    .into(),
+            ));
+        }
+        AudioSignal::Silent => {
+            log::warn!("Audio is silent, skipping transcription");
+            return Ok(());
+        }
+        AudioSignal::Speech => {}
+    }
     let audio_data = normalize_audio(audio_data);
     latency_breakdown.audio_preparation_ms =
         audio_preparation_started_at.elapsed().as_millis() as i64;
@@ -922,7 +954,7 @@ fn language_label(code: &str) -> &str {
 fn normalize_audio(mut audio: Vec<f32>) -> Vec<f32> {
     let max_amp = audio.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
 
-    if max_amp < 0.001 {
+    if max_amp < SILENCE_PEAK_THRESHOLD {
         // Audio is essentially silence, don't amplify noise
         return audio;
     }
@@ -1348,5 +1380,13 @@ mod tests {
         assert!(is_no_change_sentinel(""));
         assert!(is_no_change_sentinel("No changes needed."));
         assert!(!is_no_change_sentinel("Send it tomorrow."));
+    }
+
+    #[test]
+    fn classifies_zero_silent_and_speech_audio() {
+        assert_eq!(classify_audio_signal(&[]), AudioSignal::NoInput);
+        assert_eq!(classify_audio_signal(&vec![0.0; 1600]), AudioSignal::NoInput);
+        assert_eq!(classify_audio_signal(&[0.0, 0.0005, -0.0005]), AudioSignal::Silent);
+        assert_eq!(classify_audio_signal(&[0.0, 0.02, -0.01]), AudioSignal::Speech);
     }
 }

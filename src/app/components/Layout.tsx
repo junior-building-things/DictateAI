@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { relaunch } from "@tauri-apps/plugin-process";
 import { Dropdown } from "../../components/Dropdown";
 import { useI18n } from "../../lib/i18n";
 import { useAppStore } from "../../lib/store";
@@ -68,7 +67,7 @@ function resolveTheme(mode: ThemeMode): "dark" | "light" {
 const LayoutInner = () => {
   const location = useLocation();
   const { t } = useI18n();
-  const { hotkeySettings, updates } = useAppStore();
+  const { hotkeySettings, updates, installUpdateAndRelaunch } = useAppStore();
   const [theme, setTheme] = useState<ThemeMode>(() => {
     if (typeof window === "undefined") return "dark";
     const stored = localStorage.getItem("dictateai.theme");
@@ -228,7 +227,7 @@ const LayoutInner = () => {
               <button
                 type="button"
                 className="btn btn-ai w-full justify-center whitespace-nowrap"
-                onClick={() => void relaunch()}
+                onClick={() => void installUpdateAndRelaunch()}
               >
                 {t("updateReadyLabel", { version: updates.availableVersion })}
               </button>

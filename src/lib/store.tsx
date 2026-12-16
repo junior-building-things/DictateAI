@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
-import { check } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check, type Update } from "@tauri-apps/plugin-updater";
 import { toast } from "sonner";
 import { errorMessage } from "./utils";
 import {
@@ -104,6 +105,7 @@ interface AppState {
   models: ModelsState;
   hotkeySettings: HotkeyState;
   updates: UpdateState;
+  installUpdateAndRelaunch: () => Promise<void>;
   refreshHistory: () => Promise<void>;
   deleteHistoryItem: (id: number) => Promise<void>;
   toggleFavorite: (id: number) => void;
@@ -161,6 +163,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [models, setModelsState] = useState<ModelsState>(defaultModels);
   const [hotkeySettings, setHotkeySettingsState] = useState<HotkeyState>(defaultHotkeySettings);
   const [updates, setUpdates] = useState<UpdateState>(defaultUpdateState);
+  const pendingUpdateRef = useRef<Update | null>(null);
+  const installingUpdateRef = useRef(false);
 
   useEffect(() => {
     tRef.current = t;
@@ -216,12 +220,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    // Set once an update is downloaded; it applies on the next launch, so
-    // there's nothing more to check for until then.
-    let installed = false;
-
     const runUpdateCheck = async (showErrors: boolean) => {
-      if (installed) {
+      if (pendingUpdateRef.current || installingUpdateRef.current) {
         return;
       }
       try {
@@ -263,7 +263,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         let totalBytes = 0;
         let downloadedBytes = 0;
 
-        await update.downloadAndInstall((event) => {
+        // Download only; installing while the old binary keeps running replaces
+        // the .app on disk and makes macOS TCC revoke microphone access until
+        // restart. The downloaded update is installed right before relaunch.
+        await update.download((event) => {
           if (!active) {
             return;
           }
@@ -297,7 +300,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             setUpdates({
               currentVersion: version,
               availableVersion: update.version,
-              status: "ready",
+              status: "downloading",
               downloadProgress: 100,
             });
           }
@@ -308,14 +311,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
+        pendingUpdateRef.current = update;
         setUpdates({
           currentVersion: version,
           availableVersion: update.version,
           status: "ready",
           downloadProgress: 100,
         });
-        installed = true;
-        await update.close().catch(() => undefined);
       } catch (error) {
         if (!active) {
           return;
@@ -342,7 +344,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
       window.clearInterval(interval);
+      const pending = pendingUpdateRef.current;
+      pendingUpdateRef.current = null;
+      void pending?.close().catch(() => undefined);
     };
+  }, []);
+
+  const installUpdateAndRelaunch = useCallback(async () => {
+    if (installingUpdateRef.current) {
+      return;
+    }
+    installingUpdateRef.current = true;
+    const pending = pendingUpdateRef.current;
+    try {
+      if (pending) {
+        await pending.install();
+        pendingUpdateRef.current = null;
+      }
+      await relaunch();
+    } catch (error) {
+      installingUpdateRef.current = false;
+      toast.error(errorMessage(error, tRef.current("unableToCheckForUpdates")));
+    }
   }, []);
 
   const deleteHistoryItem = useCallback(async (id: number) => {
@@ -421,6 +444,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         models,
         hotkeySettings,
         updates,
+        installUpdateAndRelaunch,
         refreshHistory,
         deleteHistoryItem,
         toggleFavorite,
