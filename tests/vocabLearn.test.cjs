@@ -68,6 +68,38 @@ test("still learns unfamiliar names and jargon without metadata", async () => {
   ]);
 });
 
+test("strips possessive endings so name corrections learn the base name", async () => {
+  const app = learner();
+  await app.learnNewVocabTerms(
+    "Based on Jenan's data and O'Conner\u2019s notes, check this",
+    "Based on Jiannan's data and O'Connor\u2019s notes, check this",
+  );
+  assert.deepEqual(app.added, [
+    ["Jiannan", null, null, "learned"],
+    ["O'Connor", null, null, "learned"],
+  ]);
+});
+
+test("ignores possessive-only edits and skips possessive when base term is already known", () => {
+  const app = learner();
+  assert.deepEqual(
+    Array.from(
+      app.extractCorrections(
+        "Based on Jiannan data for this report",
+        "Based on Jiannan's data for this report",
+        [],
+      ),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    Array.from(
+      app.extractCorrections("Based on Jenan's data today", "Based on Jiannan's data today", ["Jiannan"]),
+    ),
+    [],
+  );
+});
+
 test("does not add anything if the dictionary check fails", async () => {
   const app = learner({ filterUnknownVocabularyTerms: async () => { throw new Error("Unavailable"); } });
   await app.learnNewVocabTerms("Please ask Shunade about this today", "Please ask Sinead about this today");

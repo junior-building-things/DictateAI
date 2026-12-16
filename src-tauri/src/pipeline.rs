@@ -279,9 +279,10 @@ async fn run_inner(
         log::info!("Using custom rewrite prompt; rewrite tone setting is ignored for this run");
     }
 
+    let rewrite_input = prompt::apply_vocabulary_mappings(&raw_text, &vocab_terms);
     let (system_prompt, user_message) = prompt::build_prompt(
         &prepared_system_prompt,
-        &raw_text,
+        &rewrite_input,
         &vocab_terms,
         &favorite_examples,
     );
@@ -589,6 +590,7 @@ async fn run_inner(
     } else {
         rewritten
     };
+    let rewritten = prompt::apply_vocabulary_mappings(&rewritten, &vocab_terms);
     // Apply the same style to every provider, including raw-transcript fallbacks.
     let rewritten = local_cleanup::normalize_punctuation(&rewritten);
     let model_used = format!("{} + {}", speech_model_used, rewrite_model_used);

@@ -76,6 +76,11 @@ function tokenize(text: string): string[] {
     .filter((word) => word.length > 0);
 }
 
+/** Strip trailing possessive `'s` / `’s` so name edits learn the base form. */
+function stripPossessive(word: string): string {
+  return word.replace(/['\u2019]s$/i, "");
+}
+
 /**
  * Narrow `fieldValue` to the part that corresponds to what we pasted. The AX
  * path hands us the *whole* focused field, which may contain paragraphs the
@@ -202,17 +207,19 @@ export function extractCorrections(
   const learned: string[] = [];
 
   for (const [origWord, correctedWord] of subs) {
-    const normalized = correctedWord.toLowerCase();
+    const origBase = stripPossessive(origWord);
+    const correctedBase = stripPossessive(correctedWord);
+    const normalized = correctedBase.toLowerCase();
     if (known.has(normalized) || seen.has(normalized)) continue;
-    if (origWord.toLowerCase() === normalized) continue;
-    if (correctedWord.length < MIN_TERM_LENGTH) continue;
+    if (origBase.toLowerCase() === normalized) continue;
+    if (correctedBase.length < MIN_TERM_LENGTH) continue;
     if (COMMON_WORDS.has(normalized)) continue;
 
-    const distance = editDistance(origWord.toLowerCase(), normalized);
-    const maxLength = Math.max(origWord.length, correctedWord.length);
+    const distance = editDistance(origBase.toLowerCase(), normalized);
+    const maxLength = Math.max(origBase.length, correctedBase.length);
     if (distance / maxLength > MAX_NORMALIZED_DISTANCE) continue;
 
-    learned.push(correctedWord);
+    learned.push(correctedBase);
     seen.add(normalized);
   }
 

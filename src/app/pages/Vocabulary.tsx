@@ -93,8 +93,7 @@ export const Vocabulary = () => {
       toast.error(t("enterTermFirst"));
       return;
     }
-    // Phonetic is now required too — promotes consistent pronunciation
-    // hints for every entry, which is the main reason the table exists.
+    // Each entry needs a spoken form or pronunciation hint.
     if (!phonetic) {
       toast.error(t("enterPhoneticFirst"));
       return;
@@ -328,11 +327,19 @@ export const Vocabulary = () => {
               <input
                 type="text"
                 placeholder={t("phoneticPlaceholder")}
+                aria-describedby="vocabulary-spoken-form-hint"
                 value={form.phonetic}
                 onChange={(event) =>
                   setForm((previous) => ({ ...previous, phonetic: event.target.value }))
                 }
               />
+              <span
+                id="vocabulary-spoken-form-hint"
+                className="text-[11px] leading-relaxed"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {t("vocabularySpokenFormHint")}
+              </span>
             </label>
             <label className="modal-field">
               <span className="modal-label">{t("definitionLabel")}</span>
