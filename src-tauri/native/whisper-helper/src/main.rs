@@ -62,9 +62,11 @@ fn transcribe(state: &mut WhisperState, audio: &[f32], language: &str) -> Result
     params.set_language((language != "auto").then_some(language.as_str()));
     params.set_translate(false);
     params.set_no_context(true);
-    params.set_no_timestamps(true);
+    // Keep timestamp tokens enabled so whisper.cpp seeks across pauses instead
+    // of jumping the full 30s chunk when the model ends a segment early.
+    params.set_no_timestamps(false);
     params.set_temperature(0.0);
-    params.set_temperature_inc(0.0);
+    params.set_temperature_inc(0.2);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);

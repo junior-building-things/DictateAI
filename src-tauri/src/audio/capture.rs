@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
@@ -116,14 +117,12 @@ impl CaptureState {
 /// is up. This stream used to be held for the whole process lifetime, which
 /// meant a machine that never slept once the user had dictated even once.
 ///
-/// Currently **zero**: the stream is dropped as soon as a recording ends, so
-/// the mic is never held between dictations. The cost is that every press
-/// pays CoreAudio stream setup and starts with an empty pre-roll ring, so the
-/// first syllable can be clipped — the exact problem `a65fba5` fixed. Raising
-/// this back above zero keeps the stream warm between dictations and restores
-/// the pre-roll, at the price of holding the mic (and blocking sleep) for that
-/// long after each use.
-const IDLE_STREAM_TIMEOUT: Duration = Duration::ZERO;
+/// Keep the stream warm for 90 seconds after a dictation, then release it so
+/// the Mac can still idle-sleep. Tearing down CoreAudio on every dictation
+/// forces 6 synchronous macOS TCC code-signature checks when reopening the
+/// mic, which can stall capture by 1-2 seconds and clip the start of speech.
+/// Keeping the stream warm also restores the 400 ms pre-roll ring buffer.
+const IDLE_STREAM_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Runs on a dedicated thread — owns the cpal stream (which is !Send on macOS).
 /// The stream is opened on the first `Start` and closed again after
@@ -133,6 +132,8 @@ const IDLE_STREAM_TIMEOUT: Duration = Duration::ZERO;
 fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
     let mut state: Option<Arc<Mutex<CaptureState>>> = None;
     let mut active_stream: Option<cpal::Stream> = None;
+    let mut active_device_name: Option<String> = None;
+    let mut stream_errored: Option<Arc<AtomicBool>> = None;
     let mut device_sample_rate: u32 = TARGET_SAMPLE_RATE;
     // `Some(t)` whenever a stream is open with no recording in flight — `t`
     // is when the idle countdown started.
@@ -154,6 +155,8 @@ fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
                         // Dropping the stream is what releases the device.
                         active_stream = None;
                         state = None;
+                        active_device_name = None;
+                        stream_errored = None;
                         idle_since = None;
                         log::info!(
                             "Audio stream closed after {}s idle; microphone released",
@@ -174,9 +177,31 @@ fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
             AudioCommand::Start => {
                 idle_since = None;
                 open_error = None;
+                // Reopen if the kept-warm stream errored or the system default
+                // input device changed (e.g. AirPods connected/disconnected).
+                if active_stream.is_some() {
+                    let errored = stream_errored
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                    let current_device = default_input_device_name();
+                    let device_changed = current_device.is_some()
+                        && active_device_name.is_some()
+                        && current_device != active_device_name;
+                    if errored || device_changed {
+                        log::info!(
+                            "Reopening audio stream (errored={}, device_changed={})",
+                            errored,
+                            device_changed
+                        );
+                        active_stream = None;
+                        state = None;
+                        active_device_name = None;
+                        stream_errored = None;
+                    }
+                }
                 if active_stream.is_none() {
                     match create_input_stream() {
-                        Ok((stream, sample_rate, new_state)) => {
+                        Ok((stream, sample_rate, new_state, device_name, errored_flag)) => {
                             device_sample_rate = sample_rate;
                             if let Err(e) = stream.play() {
                                 log::error!("Failed to play stream: {}", e);
@@ -185,6 +210,8 @@ fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
                             }
                             state = Some(new_state);
                             active_stream = Some(stream);
+                            active_device_name = Some(device_name);
+                            stream_errored = Some(errored_flag);
                             log::info!(
                                 "Audio stream opened (device rate: {}Hz, preroll: {}ms)",
                                 sample_rate,
@@ -245,16 +272,26 @@ fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
     }
 }
 
-fn create_input_stream() -> AppResult<(cpal::Stream, u32, Arc<Mutex<CaptureState>>)> {
+fn default_input_device_name() -> Option<String> {
+    cpal::default_host()
+        .default_input_device()
+        .and_then(|device| device.name().ok())
+}
+
+fn create_input_stream() -> AppResult<(
+    cpal::Stream,
+    u32,
+    Arc<Mutex<CaptureState>>,
+    String,
+    Arc<AtomicBool>,
+)> {
     let host = cpal::default_host();
     let device = host
         .default_input_device()
         .ok_or_else(|| AppError::Audio("No input device available".into()))?;
 
-    log::info!(
-        "Using input device: {}",
-        device.name().unwrap_or_else(|_| "unknown".into())
-    );
+    let device_name = device.name().unwrap_or_else(|_| "unknown".into());
+    log::info!("Using input device: {}", device_name);
 
     let config = device
         .default_input_config()
@@ -272,7 +309,10 @@ fn create_input_stream() -> AppResult<(cpal::Stream, u32, Arc<Mutex<CaptureState
     );
 
     let state = Arc::new(Mutex::new(CaptureState::new(sample_rate)));
-    let err_fn = |err: cpal::StreamError| {
+    let errored = Arc::new(AtomicBool::new(false));
+    let errored_cb = Arc::clone(&errored);
+    let err_fn = move |err: cpal::StreamError| {
+        errored_cb.store(true, Ordering::Relaxed);
         log::error!("Audio stream error: {}", err);
     };
 
@@ -317,7 +357,7 @@ fn create_input_stream() -> AppResult<(cpal::Stream, u32, Arc<Mutex<CaptureState
         }
     };
 
-    Ok((stream, sample_rate, state))
+    Ok((stream, sample_rate, state, device_name, errored))
 }
 
 pub fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> AppResult<Vec<f32>> {
@@ -360,4 +400,24 @@ pub fn resample(input: &[f32], from_rate: u32, to_rate: u32) -> AppResult<Vec<f3
     }
 
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_state_prepends_preroll_samples_on_begin_recording() {
+        let mut state = CaptureState::new(1000); // 400-sample ring for 400 ms pre-roll
+        let warmup: Vec<f32> = (0..500).map(|i| i as f32).collect();
+        state.push_mono(&warmup);
+        state.begin_recording();
+        state.push_mono(&[500.0, 501.0]);
+        let captured = state.end_recording();
+        assert_eq!(captured.len(), 402);
+        assert_eq!(captured[0], 100.0);
+        assert_eq!(captured[399], 499.0);
+        assert_eq!(captured[400], 500.0);
+        assert_eq!(captured[401], 501.0);
+    }
 }
