@@ -133,6 +133,8 @@ pub fn run() {
                 }
             }
             let conn = Connection::open(&db_path)?;
+            // WAL avoids full fsync stalls (300-700 ms) on history/settings writes.
+            conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
             schema::run_migrations(&conn)?;
             log::info!("Database initialized at {:?}", db_path);
 

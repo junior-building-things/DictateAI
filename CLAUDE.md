@@ -185,6 +185,6 @@ The general working rules — think before coding, simplicity first, surgical ch
 execution — live in `~/.claude/CLAUDE.md` and apply here. Only the repo-specific rule below is local.
 
 ### Commits, Pushes, and Releases
-This is an installed desktop app, not an auto-deployed web app — **do not commit or push unless the user asks.** Work on the current branch; don't switch or rename branches without being told.
+**Always commit, tag, and push directly after making changes — no need to wait for the user to say push.** Work on the current branch (`main`) and stage only named paths (never `git add -A` / `git add .`).
 
-When you do ship a version, follow the release checklist above: bump the version in all four files, then tag `vX.Y.Z` to trigger the GitHub Actions release. Never push a tag without the user's go-ahead — it publishes an update to every installed app.
+For code changes that affect the desktop app, follow the release checklist above: bump the version in `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and every locale in `src/lib/i18n.tsx`, verify tests/build, commit, tag `vX.Y.Z`, and push `origin main vX.Y.Z` to trigger the GitHub Actions release.

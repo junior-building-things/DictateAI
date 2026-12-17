@@ -289,52 +289,13 @@ fn auto_paste_enabled(app_state: &AppState) -> bool {
         .unwrap_or(true)
 }
 
-/// Run the post-recording sequence: settle delay → "Listening…" → "Rewriting…"
-/// placeholder swap → pipeline. Designed to be awaited inside a spawned
-/// task by every `on_released` call site.
-///
-/// The 200 ms `tokio::sleep` is the same value we use at press time to give
-/// the trigger key (right-Option, ⌘S, whatever) time to fully release
-/// before we start synthesizing Shift+Arrow events. Without it, macOS
-/// combines our injected Shift with the still-down hotkey modifier and
-/// `select_left` silently degrades to plain LeftArrow presses — the swap
-/// inserts text *before* the placeholder instead of overwriting it,
-/// stranding "Listening…" in the document.
+/// Run the post-recording pipeline immediately. The 200 ms settle delay and
+/// `"Listening..."` → `"Rewriting..."` placeholder swap run concurrently
+/// inside `pipeline::run` so Whisper starts at t=0 without waiting.
 pub async fn finalize_recording(app: tauri::AppHandle, audio_data: Vec<f32>) {
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    // Swap the recording placeholder (🎙️ / "Listening…") for the
-    // processing placeholder (✏️ / "Rewriting…"). Toggle-mode only — hold
-    // mode never types a placeholder, so `pending_placeholder` is None
-    // there and this block is a no-op. Both strings are 12 graphemes so
-    // the stored count stays at PLACEHOLDER_GRAPHEMES; the pipeline's
-    // final replace will still target the right number of chars.
-    //
-    // The `app.state()` read is split into a sync helper so the borrow
-    // checker can prove no managed-state reference survives across the
-    // `pipeline::run(app, ...).await` below — async fns require all
-    // borrows of captured locals to end at .await points.
-    let pending = read_pending_placeholder(&app);
-    if let Some(len) = pending {
-        match paste::simulate::replace_placeholder_fast(len, PROCESSING_PLACEHOLDER) {
-            Ok(()) => log::info!("Swapped placeholder to '{}'", PROCESSING_PLACEHOLDER),
-            Err(e) => log::warn!("Could not swap placeholder to processing: {}", e),
-        }
-    }
-
     if let Err(e) = crate::pipeline::run(app, audio_data).await {
         log::error!("Pipeline failed: {}", e);
     }
-}
-
-fn read_pending_placeholder(app: &tauri::AppHandle) -> Option<usize> {
-    use tauri::Manager;
-    let app_state = app.state::<AppState>();
-    // Bind to a named local so the `MutexGuard` temporary drops at this
-    // semicolon — temporaries in a function's tail expression otherwise
-    // outlive their containing locals (E0597).
-    let value = *app_state.pending_placeholder.lock().unwrap();
-    value
 }
 
 /// Cancel an in-flight recording without going through the pipeline.

@@ -40,6 +40,96 @@ fn classify_audio_signal(audio: &[f32]) -> AudioSignal {
     }
 }
 
+fn has_spoken_content(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwapState {
+    Pending,
+    Swapping,
+    Cancelled,
+}
+
+struct PlaceholderSwap {
+    state: Arc<std::sync::Mutex<SwapState>>,
+    handle: Option<tauri::async_runtime::JoinHandle<()>>,
+}
+
+impl PlaceholderSwap {
+    /// Swap `"Listening..."` → `"Rewriting..."` after a 200 ms key-release
+    /// settle delay while transcription runs concurrently from t=0.
+    fn spawn(app: &AppHandle, app_state: &AppState, run_id: u64) -> Self {
+        let state = Arc::new(std::sync::Mutex::new(SwapState::Pending));
+        if app_state.pending_placeholder.lock().unwrap().is_none() {
+            return Self {
+                state,
+                handle: None,
+            };
+        }
+        let swap_state = Arc::clone(&state);
+        let swap_app = app.clone();
+        let handle = tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let len = {
+                let mut guard = swap_state.lock().unwrap();
+                if *guard != SwapState::Pending {
+                    return;
+                }
+                let app_state = swap_app.state::<AppState>();
+                if !app_state.is_run_current(run_id) || app_state.get_state() != STATE_PROCESSING {
+                    *guard = SwapState::Cancelled;
+                    return;
+                }
+                let Some(len) = *app_state.pending_placeholder.lock().unwrap() else {
+                    *guard = SwapState::Cancelled;
+                    return;
+                };
+                *guard = SwapState::Swapping;
+                len
+            };
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                match paste::simulate::replace_placeholder_fast(
+                    len,
+                    crate::hotkey::handler::PROCESSING_PLACEHOLDER,
+                ) {
+                    Ok(()) => log::info!(
+                        "Swapped placeholder to '{}'",
+                        crate::hotkey::handler::PROCESSING_PLACEHOLDER
+                    ),
+                    Err(e) => log::warn!("Could not swap placeholder to processing: {}", e),
+                }
+            })
+            .await;
+        });
+        Self {
+            state,
+            handle: Some(handle),
+        }
+    }
+
+    /// Cancel the swap if it hasn't started typing yet, or wait for its
+    /// keystrokes to finish so delivery/cleanup never interleaves with it.
+    async fn settle(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        let should_abort = {
+            let mut guard = self.state.lock().unwrap();
+            if *guard == SwapState::Pending {
+                *guard = SwapState::Cancelled;
+                true
+            } else {
+                false
+            }
+        };
+        if should_abort {
+            handle.abort();
+        }
+        let _ = handle.await;
+    }
+}
+
 pub async fn run(app: AppHandle, audio_data: Vec<f32>) -> AppResult<()> {
     let state = app.state::<AppState>();
     let run_id = state.begin_processing_run();
@@ -48,7 +138,9 @@ pub async fn run(app: AppHandle, audio_data: Vec<f32>) -> AppResult<()> {
     state.set_state(STATE_PROCESSING);
     let _ = app.emit("state-changed", "processing");
 
-    let result = run_inner(&app, &state, audio_data, run_id).await;
+    let mut placeholder_swap = PlaceholderSwap::spawn(&app, &state, run_id);
+    let result = run_inner(&app, &state, audio_data, run_id, &mut placeholder_swap).await;
+    placeholder_swap.settle().await;
 
     // Only the active run should own state cleanup.
     if state.is_run_current(run_id) {
@@ -90,6 +182,7 @@ async fn run_inner(
     state: &AppState,
     audio_data: Vec<f32>,
     run_id: u64,
+    placeholder_swap: &mut PlaceholderSwap,
 ) -> AppResult<()> {
     let e2e_started_at = Instant::now();
     let released_at = *state.released_at.lock().unwrap();
@@ -201,8 +294,8 @@ async fn run_inner(
     );
     ensure_run_current(state, run_id)?;
 
-    if raw_text.is_empty() {
-        log::warn!("Empty transcription, skipping");
+    if !has_spoken_content(&raw_text) {
+        log::warn!("Empty or punctuation-only transcription, skipping");
         return Ok(());
     }
 
@@ -642,31 +735,7 @@ async fn run_inner(
         cost_usd, speech_cost, rewrite_cost,
     );
 
-    // Step 4: Save to history
-    let history_started_at = Instant::now();
-    ensure_run_current(state, run_id)?;
-    let history_id = {
-        let db = state.db.lock().unwrap();
-        let id = history::insert_entry(
-            &db,
-            &raw_text,
-            &rewritten,
-            &model_used,
-            audio_duration_ms,
-            tokens,
-            cost_usd,
-        )?;
-        let rewritten_lower = rewritten.to_lowercase();
-        for term in &vocab_terms {
-            if rewritten_lower.contains(&term.term.to_lowercase()) {
-                let _ = vocabulary::increment_use_count(&db, term.id);
-            }
-        }
-        id
-    };
-    latency_breakdown.history_saving_ms = history_started_at.elapsed().as_millis() as i64;
-
-    // Step 5: Deliver output to the user
+    // Step 4: Deliver output to the user first so SQLite writes never delay pasting.
     let delivery_started_at = Instant::now();
     let auto_paste = {
         let db = state.db.lock().unwrap();
@@ -676,7 +745,9 @@ async fn run_inner(
     };
 
     ensure_run_current(state, run_id)?;
-    if auto_paste {
+    placeholder_swap.settle().await;
+    ensure_run_current(state, run_id)?;
+    let delivery_result: AppResult<()> = if auto_paste {
         // If the hotkey handler typed a 🎙️ / ✏️ placeholder, swap it
         // for the rewrite in one step. Empty / whitespace-only rewrites get
         // left alone here — the outer cleanup deletes the placeholder so
@@ -695,44 +766,75 @@ async fn run_inner(
                 // Typing failed (e.g. Accessibility revoked) — leave the
                 // result on the clipboard so it isn't only in History.
                 let _ = paste::simulate::copy_text(app, &rewritten);
-                return Err(e);
+                Err(e)
+            } else {
+                // Kick off the "learn-from-edits" watcher: poll the focused
+                // text element via AX for the next minute; if the user edits
+                // the paste, fire a `dictation-edited` event so the frontend
+                // can offer to learn new proper-noun-shaped words as vocab.
+                // No-op on non-macOS or when the user has the
+                // `auto_add_vocabulary` preference off (checked inside).
+                #[cfg(target_os = "macos")]
+                spawn_edit_monitor(app.clone(), state, rewritten.clone());
+                Ok(())
             }
-
-            // Kick off the "learn-from-edits" watcher: poll the focused
-            // text element via AX for the next minute; if the user edits
-            // the paste, fire a `dictation-edited` event so the frontend
-            // can offer to learn new proper-noun-shaped words as vocab.
-            // No-op on non-macOS or when the user has the
-            // `auto_add_vocabulary` preference off (checked inside).
-            #[cfg(target_os = "macos")]
-            spawn_edit_monitor(app.clone(), state, rewritten.clone());
+        } else {
+            Ok(())
         }
     } else {
-        paste::simulate::copy_text(app, &rewritten)?;
-    }
+        paste::simulate::copy_text(app, &rewritten)
+    };
     latency_breakdown.text_delivery_ms = delivery_started_at.elapsed().as_millis() as i64;
+
+    // Release-to-text latency: from ending the recording until the text is
+    // typed or on the clipboard, measured before saving to SQLite.
+    let delivery_latency = released_at.map(|released_at| {
+        let latency_ms = released_at.elapsed().as_millis() as i64;
+        // Includes capture shutdown/resampling, scheduling, settings, output cleanup,
+        // and sub-millisecond rounding across phase boundaries.
+        latency_breakdown.other_ms = (latency_ms - latency_breakdown.measured_ms()).max(0);
+        let mut pending_release = state.released_at.lock().unwrap();
+        if *pending_release == Some(released_at) {
+            *pending_release = None;
+        }
+        latency_ms
+    });
+
+    // Step 5: Save to history after delivery (even if typing fell back to clipboard).
+    let history_started_at = Instant::now();
+    {
+        let db = state.db.lock().unwrap();
+        let history_id = history::insert_entry(
+            &db,
+            &raw_text,
+            &rewritten,
+            &model_used,
+            audio_duration_ms,
+            tokens,
+            cost_usd,
+        )?;
+        let rewritten_lower = rewritten.to_lowercase();
+        for term in &vocab_terms {
+            if rewritten_lower.contains(&term.term.to_lowercase()) {
+                let _ = vocabulary::increment_use_count(&db, term.id);
+            }
+        }
+        if let Some(latency_ms) = delivery_latency {
+            let _ = history::set_latency(&db, history_id, latency_ms, Some(&latency_breakdown));
+            log::info!("Release-to-text latency: {} ms", latency_ms);
+        }
+    }
+    log::info!(
+        "History saved post-delivery in {} ms",
+        history_started_at.elapsed().as_millis()
+    );
+
+    delivery_result?;
 
     // Step 6: Play completion sound
     ensure_run_current(state, run_id)?;
     if sound_enabled(state) {
         let _ = feedback::play_complete();
-    }
-    // Release-to-text latency: from ending the recording until the text is
-    // typed or on the clipboard. Recorded before `pipeline-complete`, which
-    // is what makes the UI reload history.
-    if let Some(released_at) = released_at {
-        let latency_ms = released_at.elapsed().as_millis() as i64;
-        // Includes capture shutdown/resampling, scheduling, settings, output cleanup,
-        // completion feedback, and sub-millisecond rounding across phase boundaries.
-        latency_breakdown.other_ms = latency_ms - latency_breakdown.measured_ms();
-        let db = state.db.lock().unwrap();
-        let _ = history::set_latency(&db, history_id, latency_ms, Some(&latency_breakdown));
-        log::info!("Release-to-text latency: {} ms", latency_ms);
-        // Do not consume a newer recording's release timestamp.
-        let mut pending_release = state.released_at.lock().unwrap();
-        if *pending_release == Some(released_at) {
-            *pending_release = None;
-        }
     }
     let _ = app.emit("pipeline-complete", &rewritten);
 
@@ -1388,5 +1490,15 @@ mod tests {
         assert_eq!(classify_audio_signal(&vec![0.0; 1600]), AudioSignal::NoInput);
         assert_eq!(classify_audio_signal(&[0.0, 0.0005, -0.0005]), AudioSignal::Silent);
         assert_eq!(classify_audio_signal(&[0.0, 0.02, -0.01]), AudioSignal::Speech);
+    }
+
+    #[test]
+    fn ignores_empty_and_punctuation_only_transcripts() {
+        for noise in ["", "   ", ".", "...", "-", "?!,"] {
+            assert!(!has_spoken_content(noise), "expected no spoken content for {noise:?}");
+        }
+        for speech in ["Hi", "42", "你好", "Åland"] {
+            assert!(has_spoken_content(speech), "expected spoken content for {speech:?}");
+        }
     }
 }
