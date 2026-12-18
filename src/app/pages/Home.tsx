@@ -321,9 +321,9 @@ export const Home = () => {
             <Cpu strokeWidth={2} />
           </div>
           <div className="s-body">
-            <div className="s-label">Unload local model when idle</div>
+            <div className="s-label">Idle unload</div>
             <div className="s-desc">
-              Free local speech model memory after 10 minutes of inactivity. Reloads automatically while you speak.
+              Unload local speech model after 10min of inactivity and reload automatically while you speak.
             </div>
           </div>
           <div className="s-control">
@@ -336,8 +336,8 @@ export const Home = () => {
                 void setHotkeySettings({ unloadLocalModelWhenIdle: next });
                 toast.info(
                   next
-                    ? "Idle unload on. Local speech models free memory after 10 minutes idle."
-                    : "Idle unload off. Local speech models stay preloaded.",
+                    ? "Idle unload enabled."
+                    : "Idle unload disabled.",
                 );
               }}
             />
