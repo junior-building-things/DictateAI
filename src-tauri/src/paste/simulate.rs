@@ -4,6 +4,15 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::error::{AppError, AppResult};
 
+/// Pacing between Backspace keyDown and keyUp events when removing a
+/// placeholder. 1 ms (500 keys/sec) causes Chromium/Electron apps to
+/// occasionally drop a Backspace and leave a stray leading `"L"` behind.
+const BACKSPACE_DELAY_MS: u32 = 4;
+const BACKSPACE_RETRY_DELAY_MS: u32 = 6;
+const BACKSPACE_SETTLE_MS: u64 = 30;
+const BACKSPACE_CONFIRM_MS: u64 = 20;
+const MAX_VERIFY_RETRIES: usize = 3;
+
 /// Type `text` into the focused field at enigo's default mac_delay (12 ms).
 /// Used for fast-path injection like the 🎙️/✏️ placeholders where
 /// reliability isn't a concern (they get overwritten or backspaced moments
@@ -120,54 +129,149 @@ fn insert_text_with_delay(text: &str, mac_delay_ms: u32) -> AppResult<()> {
     Ok(())
 }
 
-/// Highlight the last `len` chars (presumed to be a placeholder we typed
-/// earlier) and replace them with `replacement`. If `replacement` is empty,
-/// the placeholder is just deleted. The replacement is typed via the slow
-/// path (`insert_text_slow`) since this is the user-visible final paste.
-pub fn replace_placeholder(len: usize, replacement: &str) -> AppResult<()> {
-    replace_placeholder_inner(len, replacement, /* slow_typing = */ true)
+/// Delete `placeholder` (presumed to be immediately before the caret) and
+/// type `replacement`. If `replacement` is empty, the placeholder is just
+/// deleted. The replacement is typed via the slow path (`insert_text_slow`)
+/// since this is the user-visible final paste.
+pub fn replace_placeholder(placeholder: &str, replacement: &str) -> AppResult<()> {
+    replace_placeholder_inner(placeholder, replacement, /* slow_typing = */ true)
 }
 
 /// Fast variant of [`replace_placeholder`] that types the replacement at the
 /// normal 12 ms delay instead of the slow final-paste delay. Used for the
-/// 🎙️ Listening… → ✏️ Rewriting… swap.
-pub fn replace_placeholder_fast(len: usize, replacement: &str) -> AppResult<()> {
-    replace_placeholder_inner(len, replacement, /* slow_typing = */ false)
+/// `"Listening..."` → `"Rewriting..."` swap.
+pub fn replace_placeholder_fast(placeholder: &str, replacement: &str) -> AppResult<()> {
+    replace_placeholder_inner(placeholder, replacement, /* slow_typing = */ false)
 }
 
-fn replace_placeholder_inner(len: usize, replacement: &str, slow_typing: bool) -> AppResult<()> {
+fn send_backspaces(count: usize, mac_delay_ms: u32) -> AppResult<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let settings = Settings {
+        mac_delay: mac_delay_ms,
+        ..Settings::default()
+    };
+    let mut enigo = Enigo::new(&settings)
+        .map_err(|e| AppError::Clipboard(format!("Failed to create input simulator: {}", e)))?;
+    for _ in 0..count {
+        enigo
+            .key(Key::Backspace, Direction::Click)
+            .map_err(|e| AppError::Clipboard(format!("Backspace failed: {}", e)))?;
+    }
+    Ok(())
+}
+
+fn match_placeholder_suffix<'a>(before: &'a str, placeholder: &str) -> Option<(&'a str, String)> {
+    if let Some(prefix) = before.strip_suffix(placeholder) {
+        return Some((prefix, placeholder.to_string()));
+    }
+    // Some macOS apps auto-replace "..." with U+2026 ("…").
+    if placeholder.contains("...") {
+        let smart = placeholder.replace("...", "\u{2026}");
+        if let Some(prefix) = before.strip_suffix(&smart) {
+            return Some((prefix, smart));
+        }
+    }
+    None
+}
+
+fn remaining_placeholder_chars(
+    expected_before: &str,
+    matched_placeholder: &str,
+    after: &str,
+) -> usize {
+    let Some(leftover) = after.strip_prefix(expected_before) else {
+        return 0;
+    };
+    if leftover.is_empty() || !matched_placeholder.starts_with(leftover) {
+        return 0;
+    }
+    leftover.chars().count()
+}
+
+#[cfg(target_os = "macos")]
+fn read_focused_text_before_caret() -> Option<(String, bool)> {
+    crate::ax::read_focused_text_before_caret()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_focused_text_before_caret() -> Option<(String, bool)> {
+    None
+}
+
+fn replace_placeholder_inner(
+    placeholder: &str,
+    replacement: &str,
+    slow_typing: bool,
+) -> AppResult<()> {
     // Remove the placeholder with Backspace×N rather than a Shift+Arrow
     // selection. A synthesized Shift isn't always delivered by the macOS
     // event tap before we start typing (and can merge with a lingering
     // trigger modifier), so selection-based replacement intermittently failed
     // to select — the replacement landed *next to* the placeholder, leaving
     // e.g. "Rewriting..." in the final output. Backspaces are modifier-free
-    // and deterministic; mac_delay: 1 keeps the deletion near-instant.
+    // and deterministic. When Accessibility exposes the focused text, verify
+    // the deletion and retry any dropped Backspaces so a leading "L" or "R"
+    // isn't left behind.
+    let len = placeholder.chars().count();
     if len > 0 {
         wait_for_modifiers_released()?;
-        let fast_settings = Settings {
-            mac_delay: 1,
-            ..Settings::default()
-        };
-        let mut enigo = Enigo::new(&fast_settings)
-            .map_err(|e| AppError::Clipboard(format!("Failed to create input simulator: {}", e)))?;
-        for _ in 0..len {
-            enigo
-                .key(Key::Backspace, Direction::Click)
-                .map_err(|e| AppError::Clipboard(format!("Backspace failed: {}", e)))?;
+        let verification = read_focused_text_before_caret().and_then(|(before, used_range)| {
+            let (expected_before, matched) = match_placeholder_suffix(&before, placeholder)?;
+            Some((expected_before.to_string(), matched, used_range))
+        });
+        let initial_backspaces = verification
+            .as_ref()
+            .map_or(len, |(_, matched, _)| matched.chars().count());
+        send_backspaces(initial_backspaces, BACKSPACE_DELAY_MS)?;
+
+        if let Some((expected_before, matched, used_range)) = verification {
+            std::thread::sleep(std::time::Duration::from_millis(BACKSPACE_SETTLE_MS));
+            for attempt in 0..MAX_VERIFY_RETRIES {
+                let Some((after, after_used_range)) = read_focused_text_before_caret() else {
+                    break;
+                };
+                if used_range && !after_used_range {
+                    break;
+                }
+                let remaining = remaining_placeholder_chars(&expected_before, &matched, &after);
+                if remaining == 0 {
+                    break;
+                }
+                // Wait briefly and re-read so a slightly delayed Backspace isn't
+                // mistaken for a dropped one.
+                std::thread::sleep(std::time::Duration::from_millis(BACKSPACE_CONFIRM_MS));
+                let Some((confirmed, confirmed_used_range)) = read_focused_text_before_caret()
+                else {
+                    break;
+                };
+                if used_range && !confirmed_used_range {
+                    break;
+                }
+                let remaining =
+                    remaining_placeholder_chars(&expected_before, &matched, &confirmed);
+                if remaining == 0 {
+                    break;
+                }
+                log::info!(
+                    "Placeholder deletion left {} char(s) behind (attempt {}); retrying Backspace",
+                    remaining,
+                    attempt + 1,
+                );
+                send_backspaces(remaining, BACKSPACE_RETRY_DELAY_MS)?;
+                std::thread::sleep(std::time::Duration::from_millis(BACKSPACE_SETTLE_MS));
+            }
+        } else if !replacement.is_empty() {
+            // Brief settle so the Backspaces fully propagate before we type,
+            // so the replacement doesn't race the deletion.
+            std::thread::sleep(std::time::Duration::from_millis(BACKSPACE_SETTLE_MS));
         }
-        drop(enigo);
     }
 
     if replacement.is_empty() {
         log::info!("Deleted {}-char placeholder", len);
         return Ok(());
-    }
-
-    // Brief settle so the Backspaces fully propagate before we type, so the
-    // replacement doesn't race the deletion.
-    if len > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
     if slow_typing {
@@ -186,8 +290,8 @@ fn replace_placeholder_inner(len: usize, replacement: &str, slow_typing: bool) -
 
 /// Highlight and delete the last `len` chars. Used by the pipeline cleanup
 /// path when a placeholder is left over after a failure or empty rewrite.
-pub fn delete_placeholder(len: usize) -> AppResult<()> {
-    replace_placeholder(len, "")
+pub fn delete_placeholder(placeholder: &str) -> AppResult<()> {
+    replace_placeholder(placeholder, "")
 }
 
 pub fn copy_text<R: Runtime, T: Manager<R>>(manager: &T, text: &str) -> AppResult<()> {
@@ -381,5 +485,54 @@ mod tests {
             assert!(chunk.chars().count() <= 20);
             assert!(!chunk.starts_with(['\n', '\r']), "chunk starts with a break: {:?}", chunk);
         }
+    }
+
+    #[test]
+    fn placeholder_suffix_matches_ascii_and_smart_ellipsis() {
+        assert_eq!(
+            match_placeholder_suffix("Hello Listening...", "Listening..."),
+            Some(("Hello ", "Listening...".to_string()))
+        );
+        assert_eq!(
+            match_placeholder_suffix("Hello Listening\u{2026}", "Listening..."),
+            Some(("Hello ", "Listening\u{2026}".to_string()))
+        );
+        assert_eq!(
+            match_placeholder_suffix("Hello world", "Listening..."),
+            None
+        );
+    }
+
+    #[test]
+    fn remaining_placeholder_chars_catches_leftover_prefix_without_eating_user_text() {
+        // 1 dropped Backspace leaves "L" from "Listening..."
+        assert_eq!(
+            remaining_placeholder_chars("", "Listening...", "L"),
+            1
+        );
+        // Multiple dropped Backspaces
+        assert_eq!(
+            remaining_placeholder_chars("Prefix ", "Listening...", "Prefix Lis"),
+            3
+        );
+        // User text ending in "L" is preserved once placeholder is gone
+        assert_eq!(
+            remaining_placeholder_chars("HTML", "Listening...", "HTML"),
+            0
+        );
+        // User text ending in "L" plus 1 dropped Backspace only deletes the stray "L"
+        assert_eq!(
+            remaining_placeholder_chars("HTML", "Listening...", "HTMLL"),
+            1
+        );
+        // Unrelated text or over-deletion never triggers extra Backspaces
+        assert_eq!(
+            remaining_placeholder_chars("Hello ", "Listening...", "Hello"),
+            0
+        );
+        assert_eq!(
+            remaining_placeholder_chars("Hello ", "Listening...", "Hello X"),
+            0
+        );
     }
 }

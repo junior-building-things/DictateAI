@@ -30,13 +30,10 @@ pub struct AppState {
     /// the cache is invalidated when the user switches between e.g. Llama 3.2
     /// and Gemma 3.
     pub local_llm: Mutex<Option<(String, Arc<LocalLlmEngine>)>>,
-    /// Grapheme-count of the placeholder emoji (🎙️ at record-start, swapped
-    /// to ✏️ on hotkey release) that the handler typed into the focused
-    /// text field. Consumed by the pipeline deliver step (replaced with the
-    /// final rewrite) or the pipeline outer cleanup (deleted on failure /
-    /// empty rewrite). Always 1 in practice — kept as a usize for future
-    /// flexibility if we go back to a multi-grapheme placeholder.
-    pub pending_placeholder: Mutex<Option<usize>>,
+    /// Placeholder string currently typed into the focused text field
+    /// (`"Listening..."` while recording, swapped to `"Rewriting..."` while
+    /// processing). Consumed by the pipeline deliver step or outer cleanup.
+    pub pending_placeholder: Mutex<Option<&'static str>>,
     /// When the user ended the recording (hotkey release, second toggle
     /// press, manual stop or max-duration auto-stop). The pipeline measures
     /// release-to-text latency from here once the text is delivered.

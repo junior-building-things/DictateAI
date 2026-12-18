@@ -22,13 +22,6 @@ pub const RECORDING_PLACEHOLDER: &str = "Listening...";
 /// pipeline is running. Replaced with the final rewrite on completion.
 pub const PROCESSING_PLACEHOLDER: &str = "Rewriting...";
 
-/// Number of grapheme clusters in each placeholder string — used to drive
-/// `select_left` when we replace one placeholder with another (or with the
-/// final rewrite). Both strings are exactly 12 graphemes (9-letter word +
-/// three dots). Keeping the two placeholders the same length means we
-/// never have to renegotiate the count after the swap.
-const PLACEHOLDER_GRAPHEMES: usize = 12;
-
 pub struct HotkeyState {
     pub press_time: Mutex<Option<Instant>>,
     pub audio_capture: AudioCaptureHandle,
@@ -178,11 +171,17 @@ pub fn schedule_recording_placeholder(
             }
             match paste::simulate::insert_text(RECORDING_PLACEHOLDER) {
                 Ok(()) => {
-                    *state.pending_placeholder.lock().unwrap() = Some(PLACEHOLDER_GRAPHEMES);
+                    *state.pending_placeholder.lock().unwrap() = Some(RECORDING_PLACEHOLDER);
                     log::info!(
-                        "Inserted recording placeholder '{}' ({} grapheme)",
-                        RECORDING_PLACEHOLDER, PLACEHOLDER_GRAPHEMES
+                        "Inserted recording placeholder '{}'",
+                        RECORDING_PLACEHOLDER
                     );
+                    // Warm Chromium/Electron AX trees while the user speaks so
+                    // placeholder deletion can verify no leading char remains.
+                    #[cfg(target_os = "macos")]
+                    tauri::async_runtime::spawn_blocking(|| {
+                        crate::ax::enable_frontmost_app_accessibility();
+                    });
                 }
                 Err(e) => {
                     log::warn!("Could not insert recording placeholder: {}", e);
@@ -319,11 +318,11 @@ pub fn abort_recording(app: &AppHandle, hotkey_state: &HotkeyState, app_state: &
 /// Remove any leftover 🎙️ / ✏️ placeholder when we bail before
 /// reaching the pipeline (short press, max duration, capture error).
 fn cleanup_placeholder(app_state: &AppState) {
-    if let Some(len) = app_state.pending_placeholder.lock().unwrap().take() {
+    if let Some(placeholder) = app_state.pending_placeholder.lock().unwrap().take() {
         // Off-thread: callers include the shortcut callback, where the chord
         // is still down and the delete waits for it to be released.
         tauri::async_runtime::spawn_blocking(move || {
-            if let Err(e) = paste::simulate::delete_placeholder(len) {
+            if let Err(e) = paste::simulate::delete_placeholder(placeholder) {
                 log::warn!("Could not delete recording placeholder: {}", e);
             }
         });

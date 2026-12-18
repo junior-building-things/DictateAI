@@ -563,8 +563,8 @@ pub fn cancel_processing(app: AppHandle, state: State<AppState>) {
     state.set_state(STATE_IDLE);
     let _ = app.emit("state-changed", "idle");
     // Clean up any 🎙️ / ✏️ placeholder left in the focused field.
-    if let Some(len) = state.pending_placeholder.lock().unwrap().take() {
-        if let Err(e) = crate::paste::simulate::delete_placeholder(len) {
+    if let Some(placeholder) = state.pending_placeholder.lock().unwrap().take() {
+        if let Err(e) = crate::paste::simulate::delete_placeholder(placeholder) {
             log::warn!("Could not delete recording placeholder: {}", e);
         }
     }

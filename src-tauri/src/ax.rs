@@ -54,6 +54,14 @@ type AXValueType = u32;
 
 const K_AX_VALUE_CG_POINT_TYPE: AXValueType = 1;
 const K_AX_VALUE_CG_SIZE_TYPE: AXValueType = 2;
+const K_AX_VALUE_CF_RANGE_TYPE: AXValueType = 4;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct CFRange {
+    location: isize,
+    length: isize,
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -134,6 +142,29 @@ pub fn read_focused_text() -> Option<String> {
         let element = copy_focused_element()?;
         let element_ref = element.as_concrete_TypeRef() as AXUIElementRef;
         copy_text_from_element(element_ref)
+    }
+}
+
+/// Read the focused text element up to the caret so callers can verify
+/// placeholder deletion without guessing. Returns `(text, used_selected_range)`:
+/// when `AXSelectedTextRange` is available and collapsed (zero-length), `text`
+/// is the slice strictly before the caret (`used_selected_range = true`); when
+/// `AXSelectedTextRange` isn't exposed, falls back to the full `AXValue`
+/// (`used_selected_range = false`). Returns `None` if a non-empty selection is
+/// active or `AXValue` isn't readable.
+pub fn read_focused_text_before_caret() -> Option<(String, bool)> {
+    unsafe {
+        let element = copy_focused_element()?;
+        let element_ref = element.as_concrete_TypeRef() as AXUIElementRef;
+        let value = copy_text_from_element(element_ref)?;
+        if let Some(range) = copy_selected_text_range(element_ref) {
+            if range.location < 0 || range.length != 0 {
+                return None;
+            }
+            let byte_end = utf16_to_byte_offset(&value, range.location as usize)?;
+            return Some((value[..byte_end].to_string(), true));
+        }
+        Some((value, false))
     }
 }
 
@@ -422,6 +453,58 @@ unsafe fn copy_text_from_element(element: AXUIElementRef) -> Option<String> {
     }
     let cfstr = CFString::wrap_under_create_rule(value as CFStringRef);
     Some(cfstr.to_string())
+}
+
+unsafe fn copy_selected_text_range(element: AXUIElementRef) -> Option<CFRange> {
+    let raw = copy_attribute(element, "AXSelectedTextRange")?;
+    let val_ref = raw.as_concrete_TypeRef() as AXValueRef;
+    if AXValueGetType(val_ref) != K_AX_VALUE_CF_RANGE_TYPE {
+        return None;
+    }
+    let mut range = CFRange {
+        location: 0,
+        length: 0,
+    };
+    if !AXValueGetValue(
+        val_ref,
+        K_AX_VALUE_CF_RANGE_TYPE,
+        &mut range as *mut CFRange as *mut c_void,
+    ) {
+        return None;
+    }
+    Some(range)
+}
+
+fn utf16_to_byte_offset(text: &str, utf16_offset: usize) -> Option<usize> {
+    let mut units = 0;
+    for (byte_idx, ch) in text.char_indices() {
+        if units == utf16_offset {
+            return Some(byte_idx);
+        }
+        units += ch.len_utf16();
+        if units > utf16_offset {
+            return None;
+        }
+    }
+    (units == utf16_offset).then_some(text.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_offsets_handle_ascii_cjk_emoji_and_bounds() {
+        let text = "👋你好Listening...";
+        // '👋' = 2 UTF-16 units (4 bytes), '你' = 1 (3 bytes), '好' = 1 (3 bytes)
+        assert_eq!(utf16_to_byte_offset(text, 0), Some(0));
+        assert_eq!(utf16_to_byte_offset(text, 1), None); // mid-surrogate
+        assert_eq!(utf16_to_byte_offset(text, 2), Some(4));
+        assert_eq!(utf16_to_byte_offset(text, 4), Some(10));
+        assert_eq!(&text[..utf16_to_byte_offset(text, 4).unwrap()], "👋你好");
+        assert_eq!(utf16_to_byte_offset(text, 16), Some(text.len()));
+        assert_eq!(utf16_to_byte_offset(text, 17), None);
+    }
 }
 
 /// C trampoline: bridges the AXObserver callback into our boxed Rust

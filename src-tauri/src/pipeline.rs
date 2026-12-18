@@ -72,7 +72,7 @@ impl PlaceholderSwap {
         let swap_app = app.clone();
         let handle = tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let len = {
+            let placeholder = {
                 let mut guard = swap_state.lock().unwrap();
                 if *guard != SwapState::Pending {
                     return;
@@ -82,26 +82,41 @@ impl PlaceholderSwap {
                     *guard = SwapState::Cancelled;
                     return;
                 }
-                let Some(len) = *app_state.pending_placeholder.lock().unwrap() else {
+                let Some(placeholder) = *app_state.pending_placeholder.lock().unwrap() else {
                     *guard = SwapState::Cancelled;
                     return;
                 };
                 *guard = SwapState::Swapping;
-                len
+                placeholder
             };
-            let _ = tauri::async_runtime::spawn_blocking(move || {
+            let app_after_swap = swap_app.clone();
+            let swapped = tauri::async_runtime::spawn_blocking(move || {
                 match paste::simulate::replace_placeholder_fast(
-                    len,
+                    placeholder,
                     crate::hotkey::handler::PROCESSING_PLACEHOLDER,
                 ) {
-                    Ok(()) => log::info!(
-                        "Swapped placeholder to '{}'",
-                        crate::hotkey::handler::PROCESSING_PLACEHOLDER
-                    ),
-                    Err(e) => log::warn!("Could not swap placeholder to processing: {}", e),
+                    Ok(()) => {
+                        log::info!(
+                            "Swapped placeholder to '{}'",
+                            crate::hotkey::handler::PROCESSING_PLACEHOLDER
+                        );
+                        true
+                    }
+                    Err(e) => {
+                        log::warn!("Could not swap placeholder to processing: {}", e);
+                        false
+                    }
                 }
             })
-            .await;
+            .await
+            .unwrap_or(false);
+            if swapped {
+                let app_state = app_after_swap.state::<AppState>();
+                let mut pending = app_state.pending_placeholder.lock().unwrap();
+                if *pending == Some(placeholder) {
+                    *pending = Some(crate::hotkey::handler::PROCESSING_PLACEHOLDER);
+                }
+            }
         });
         Self {
             state,
@@ -153,8 +168,8 @@ pub async fn run(app: AppHandle, audio_data: Vec<f32>) -> AppResult<()> {
         // (failure, empty rewrite, early return), wipe it now so the user
         // isn't left staring at it.
         let leftover = state.pending_placeholder.lock().unwrap().take();
-        if let Some(len) = leftover {
-            if let Err(e) = paste::simulate::delete_placeholder(len) {
+        if let Some(placeholder) = leftover {
+            if let Err(e) = paste::simulate::delete_placeholder(placeholder) {
                 log::warn!("Could not delete recording placeholder: {}", e);
             }
         }
@@ -759,9 +774,9 @@ async fn run_inner(
         // left alone here — the outer cleanup deletes the placeholder so
         // the user isn't pasted with nothing.
         if !rewritten.trim().is_empty() {
-            let placeholder_len = state.pending_placeholder.lock().unwrap().take();
-            let typed = if let Some(len) = placeholder_len {
-                paste::simulate::replace_placeholder(len, &rewritten)
+            let placeholder = state.pending_placeholder.lock().unwrap().take();
+            let typed = if let Some(placeholder) = placeholder {
+                paste::simulate::replace_placeholder(placeholder, &rewritten)
             } else {
                 // No placeholder was typed (hold mode, or accessibility
                 // denied at press time). Slow path so apps with their own
