@@ -10,6 +10,8 @@ use whisper_rs::{
 struct Request {
     audio: String,
     language: String,
+    #[serde(default)]
+    prompt: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -43,7 +45,12 @@ fn decode_audio(encoded: &str) -> Result<Vec<f32>, String> {
         .collect()
 }
 
-fn transcribe(state: &mut WhisperState, audio: &[f32], language: &str) -> Result<String, String> {
+fn transcribe(
+    state: &mut WhisperState,
+    audio: &[f32],
+    language: &str,
+    prompt: Option<&str>,
+) -> Result<String, String> {
     if audio.is_empty() {
         return Ok(String::new());
     }
@@ -62,6 +69,9 @@ fn transcribe(state: &mut WhisperState, audio: &[f32], language: &str) -> Result
     params.set_language((language != "auto").then_some(language.as_str()));
     params.set_translate(false);
     params.set_no_context(true);
+    if let Some(prompt) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
+        params.set_initial_prompt(prompt);
+    }
     // Keep timestamp tokens enabled so whisper.cpp seeks across pauses instead
     // of jumping the full 30s chunk when the model ends a segment early.
     params.set_no_timestamps(false);
@@ -99,7 +109,7 @@ fn run() -> Result<(), String> {
         WhisperContext::new_with_params(path, params).map_err(|error| error.to_string())?;
     let mut state = context.create_state().map_err(|error| error.to_string())?;
     // Initialize GPU kernels as well as weights before reporting readiness.
-    transcribe(&mut state, &vec![0.0; 16000], "en")?;
+    transcribe(&mut state, &vec![0.0; 16000], "en", None)?;
     respond(&Response {
         ready: true,
         text: None,
@@ -111,8 +121,9 @@ fn run() -> Result<(), String> {
         let result = serde_json::from_str::<Request>(&line)
             .map_err(|_| "Invalid transcription request".to_string())
             .and_then(|request| {
-                decode_audio(&request.audio)
-                    .and_then(|audio| transcribe(&mut state, &audio, &request.language))
+                decode_audio(&request.audio).and_then(|audio| {
+                    transcribe(&mut state, &audio, &request.language, request.prompt.as_deref())
+                })
             });
         let response = match result {
             Ok(text) => Response {
@@ -156,6 +167,17 @@ mod tests {
             decode_audio(&STANDARD.encode(b"not WAV")).unwrap_err(),
             "Invalid WAV audio"
         );
+    }
+
+    #[test]
+    fn parses_requests_with_and_without_prompt() {
+        let bare: Request =
+            serde_json::from_str(r#"{"audio":"abc","language":"en"}"#).unwrap();
+        assert_eq!(bare.prompt, None);
+        let with_prompt: Request =
+            serde_json::from_str(r#"{"audio":"abc","language":"en","prompt":"DAU, Siyuan"}"#)
+                .unwrap();
+        assert_eq!(with_prompt.prompt.as_deref(), Some("DAU, Siyuan"));
     }
 
     #[test]

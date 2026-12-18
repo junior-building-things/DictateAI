@@ -86,10 +86,20 @@ impl WhisperEngine {
         Ok(response)
     }
 
-    async fn transcribe(&mut self, wav: &[u8], language: &str) -> AppResult<String> {
-        let mut request = serde_json::to_vec(&serde_json::json!({
-            "audio": STANDARD.encode(wav), "language": language,
-        }))?;
+    async fn transcribe(
+        &mut self,
+        wav: &[u8],
+        language: &str,
+        prompt: Option<&str>,
+    ) -> AppResult<String> {
+        let mut payload = serde_json::json!({
+            "audio": STANDARD.encode(wav),
+            "language": language,
+        });
+        if let Some(prompt) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
+            payload["prompt"] = serde_json::Value::String(prompt.to_string());
+        }
+        let mut request = serde_json::to_vec(&payload)?;
         request.push(b'\n');
         self.input.write_all(&request).await?;
         self.input.flush().await?;
@@ -155,6 +165,7 @@ pub async fn transcribe(
     state: &AppState,
     wav: &[u8],
     language: &str,
+    prompt: Option<&str>,
 ) -> AppResult<String> {
     let path = model_path(app)?;
     let mut cached = state.whisper_engine.lock().await;
@@ -169,7 +180,7 @@ pub async fn transcribe(
     }
     let result = timeout(
         WORKER_TIMEOUT,
-        cached.as_mut().unwrap().transcribe(wav, language),
+        cached.as_mut().unwrap().transcribe(wav, language, prompt),
     )
     .await;
     match result {

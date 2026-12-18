@@ -12,6 +12,33 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
 use crate::error::{AppError, AppResult};
+use crate::db::vocabulary::VocabularyTerm;
+
+/// Whisper's prompt / initial_prompt window is 224 tokens; capping at 800
+/// bytes keeps the hint comfortably inside that budget while prioritizing
+/// frequently used and recently added vocabulary terms.
+const MAX_SPEECH_PROMPT_BYTES: usize = 800;
+
+pub fn build_vocabulary_prompt(terms: &[VocabularyTerm]) -> String {
+    let mut ordered: Vec<&VocabularyTerm> = terms.iter().collect();
+    ordered.sort_by(|a, b| b.use_count.cmp(&a.use_count).then_with(|| b.id.cmp(&a.id)));
+
+    let mut seen = std::collections::HashSet::new();
+    let mut prompt = String::new();
+    for entry in ordered {
+        let term = entry.term.trim();
+        if term.is_empty() || !seen.insert(term.to_lowercase()) {
+            continue;
+        }
+        let sep = if prompt.is_empty() { "" } else { ", " };
+        if prompt.len() + sep.len() + term.len() > MAX_SPEECH_PROMPT_BYTES {
+            break;
+        }
+        prompt.push_str(sep);
+        prompt.push_str(term);
+    }
+    prompt
+}
 
 #[derive(Clone)]
 pub struct SpeechApiSettings {
@@ -20,6 +47,9 @@ pub struct SpeechApiSettings {
     /// Separate from the rewrite-side `groq_api_key` setting so users can
     /// route speech and rewrite through different Groq accounts/keys.
     pub groq_api_key: String,
+    /// Optional comma-separated vocabulary hint passed as `prompt` to
+    /// OpenAI-compatible speech models (OpenAI, Groq Whisper).
+    pub prompt: String,
     pub google_api_key: String,
     pub google_project_id: String,
     pub google_region: String,
@@ -52,6 +82,7 @@ pub async fn transcribe(
                 language,
                 model,
                 &settings.openai_api_key,
+                &settings.prompt,
             )
             .await
         }
@@ -62,6 +93,7 @@ pub async fn transcribe(
                 language,
                 model,
                 &settings.groq_api_key,
+                &settings.prompt,
             )
             .await
         }
@@ -153,6 +185,7 @@ pub async fn validate_google_speech_config(
         deepgram_api_key: String::new(),
         openai_api_key: String::new(),
         groq_api_key: String::new(),
+        prompt: String::new(),
         google_api_key: api_key.trim().to_string(),
         google_project_id: project_id.trim().to_string(),
         google_region: if region.trim().is_empty() {
@@ -254,6 +287,7 @@ async fn transcribe_openai(
     language: &str,
     model: &str,
     api_key: &str,
+    prompt: &str,
 ) -> AppResult<String> {
     if api_key.trim().is_empty() {
         return Err(AppError::Config(
@@ -271,10 +305,13 @@ async fn transcribe_openai(
         .mime_str("audio/wav")
         .map_err(|e| AppError::Transcription(format!("Failed to prepare audio part: {}", e)))?;
 
-    let form = multipart::Form::new()
+    let mut form = multipart::Form::new()
         .part("file", file_part)
         .text("model", model.to_string())
         .text("language", language.to_string());
+    if !prompt.trim().is_empty() {
+        form = form.text("prompt", prompt.trim().to_string());
+    }
 
     let response = client
         .post("https://api.openai.com/v1/audio/transcriptions")
@@ -312,6 +349,7 @@ async fn transcribe_groq(
     language: &str,
     model: &str,
     api_key: &str,
+    prompt: &str,
 ) -> AppResult<String> {
     if api_key.trim().is_empty() {
         return Err(AppError::Config(
@@ -329,10 +367,13 @@ async fn transcribe_groq(
         .mime_str("audio/wav")
         .map_err(|e| AppError::Transcription(format!("Failed to prepare audio part: {}", e)))?;
 
-    let form = multipart::Form::new()
+    let mut form = multipart::Form::new()
         .part("file", file_part)
         .text("model", model.to_string())
         .text("language", language.to_string());
+    if !prompt.trim().is_empty() {
+        form = form.text("prompt", prompt.trim().to_string());
+    }
 
     let response = client
         .post("https://api.groq.com/openai/v1/audio/transcriptions")
@@ -885,4 +926,42 @@ fn parse_doubao_packet(frame: &[u8]) -> AppResult<String> {
     }
 
     Ok(String::from_utf8_lossy(&payload).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vocab(id: i64, term: &str, use_count: i64) -> VocabularyTerm {
+        VocabularyTerm {
+            id,
+            term: term.to_string(),
+            phonetic: None,
+            definition: None,
+            category: "general".to_string(),
+            use_count,
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn builds_prioritized_deduplicated_prompt_within_limit() {
+        assert_eq!(build_vocabulary_prompt(&[]), "");
+        let terms = [
+            vocab(1, "Siyuan", 0),
+            vocab(2, "DAU", 5),
+            vocab(3, "dau", 1),
+            vocab(4, "Jiannan", 0),
+            vocab(5, "  ", 10),
+        ];
+        assert_eq!(build_vocabulary_prompt(&terms), "DAU, Jiannan, Siyuan");
+
+        let many: Vec<VocabularyTerm> = (1..=200)
+            .map(|i| vocab(i, &format!("TermNumber{i:03}"), i))
+            .collect();
+        let prompt = build_vocabulary_prompt(&many);
+        assert!(prompt.len() <= MAX_SPEECH_PROMPT_BYTES);
+        assert!(prompt.starts_with("TermNumber200, TermNumber199"));
+        assert!(!prompt.ends_with(", "));
+    }
 }

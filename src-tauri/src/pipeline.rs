@@ -224,14 +224,26 @@ async fn run_inner(
     })?;
     let _ = mode_resolution;
 
-    let (selected_speech_model, speech_settings) = {
+    let (selected_speech_model, vocab_terms, speech_prompt, speech_settings) = {
         let db = state.db.lock().unwrap();
+        let use_vocabulary = settings::get(&db, "rewrite_use_vocabulary")
+            .unwrap_or_else(|_| "true".into())
+            == "true";
+        let vocab_terms = if use_vocabulary {
+            vocabulary::get_all(&db)?
+        } else {
+            Vec::new()
+        };
+        let speech_prompt = speech_api::build_vocabulary_prompt(&vocab_terms);
         (
             settings::get(&db, "speech_model").unwrap_or_else(|_| "gpt-transcribe".into()),
+            vocab_terms,
+            speech_prompt.clone(),
             SpeechApiSettings {
                 deepgram_api_key: settings::get(&db, "speech_deepgram_api_key").unwrap_or_default(),
                 openai_api_key: settings::get(&db, "speech_openai_api_key").unwrap_or_default(),
                 groq_api_key: settings::get(&db, "speech_groq_api_key").unwrap_or_default(),
+                prompt: speech_prompt,
                 google_api_key: settings::get(&db, "speech_google_api_key").unwrap_or_default(),
                 google_project_id: settings::get(&db, "speech_google_project_id")
                     .unwrap_or_default(),
@@ -267,7 +279,9 @@ async fn run_inner(
                 AppError::Config(format!("Parakeet inference task join failed: {}", e))
             })??
     } else if selected_speech_model == crate::transcribe::local::download::WHISPER_LARGE_V3_TURBO.id {
-        crate::transcribe::local::whisper::transcribe(app, state, &wav_bytes, &language).await?
+        let prompt_hint = (!speech_prompt.is_empty()).then_some(speech_prompt.as_str());
+        crate::transcribe::local::whisper::transcribe(app, state, &wav_bytes, &language, prompt_hint)
+            .await?
     } else {
         timeout(
             Duration::from_secs(API_SPEECH_TIMEOUT_SECONDS),
@@ -305,7 +319,6 @@ async fn run_inner(
 
     // Step 2: Get context from database
     let (
-        vocab_terms,
         system_prompt_template,
         has_active_custom_prompt,
         favorite_examples,
@@ -323,14 +336,6 @@ async fn run_inner(
         local_cleanup_options,
     ) = {
         let db = state.db.lock().unwrap();
-        let use_vocabulary = settings::get(&db, "rewrite_use_vocabulary")
-            .unwrap_or_else(|_| "true".into())
-            == "true";
-        let vocab_terms = if use_vocabulary {
-            vocabulary::get_all(&db)?
-        } else {
-            Vec::new()
-        };
         let custom_prompt = settings::get(&db, "rewrite_system_prompt").unwrap_or_default();
         let use_custom_prompt = settings::get(&db, "rewrite_use_custom_prompt")
             .unwrap_or_else(|_| "false".into())
@@ -374,7 +379,6 @@ async fn run_inner(
             punctuation: true,
         };
         (
-            vocab_terms,
             system_prompt_template,
             has_active_custom_prompt,
             favorite_examples,
