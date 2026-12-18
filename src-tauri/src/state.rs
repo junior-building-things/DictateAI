@@ -16,6 +16,9 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub recording_state: AtomicU8,
     pub run_generation: AtomicU64,
+    /// Monotonic counter invalidating older idle-unload timers whenever a new
+    /// recording starts, finishes, or the idle-unload preference changes.
+    pub model_idle_generation: AtomicU64,
     /// Lazily-loaded local Parakeet engine. ~300 MB of ONNX weights, so we
     /// load once on first use and reuse across pipeline runs. Keyed by
     /// `LocalModelSpec.id` so switching between v2 and v3 invalidates the
@@ -47,6 +50,7 @@ impl AppState {
             http_client: reqwest::Client::new(),
             recording_state: AtomicU8::new(STATE_IDLE),
             run_generation: AtomicU64::new(0),
+            model_idle_generation: AtomicU64::new(0),
             parakeet_engine: Mutex::new(None),
             whisper_engine: tokio::sync::Mutex::new(None),
             local_llm: Mutex::new(None),
@@ -81,5 +85,13 @@ impl AppState {
 
     pub fn is_run_current(&self, run_id: u64) -> bool {
         self.run_generation.load(Ordering::SeqCst) == run_id
+    }
+
+    pub fn bump_model_idle_generation(&self) -> u64 {
+        self.model_idle_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn is_model_idle_generation(&self, generation: u64) -> bool {
+        self.model_idle_generation.load(Ordering::SeqCst) == generation
     }
 }

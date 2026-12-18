@@ -206,6 +206,26 @@ pub async fn prewarm(app: &AppHandle) -> AppResult<()> {
     Ok(())
 }
 
+pub async fn unload_if_unselected(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut cached = state.whisper_engine.lock().await;
+    let selected = {
+        let db = state.db.lock().unwrap();
+        settings::get(&db, "speech_model").unwrap_or_default()
+    };
+    if selected != WHISPER_LARGE_V3_TURBO.id {
+        *cached = None;
+    }
+}
+
+pub async fn unload(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut cached = state.whisper_engine.lock().await;
+    if cached.take().is_some() {
+        log::info!("Unloaded local Whisper worker after idle timeout");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

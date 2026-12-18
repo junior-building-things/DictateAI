@@ -21,6 +21,7 @@ use crate::transcribe::local::parakeet::{ParakeetEngine, ParakeetModelPaths};
 const API_SPEECH_TIMEOUT_SECONDS: u64 = 15;
 const API_REWRITE_TIMEOUT_SECONDS: u64 = 15;
 const SILENCE_PEAK_THRESHOLD: f32 = 0.001;
+const LOCAL_MODEL_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AudioSignal {
@@ -146,6 +147,7 @@ pub async fn run(app: AppHandle, audio_data: Vec<f32>) -> AppResult<()> {
     if state.is_run_current(run_id) {
         state.set_state(STATE_IDLE);
         let _ = app.emit("state-changed", "idle");
+        schedule_idle_unload(app.clone());
 
         // If the deliver step didn't consume the 🎙️ / ✏️ placeholder
         // (failure, empty rewrite, early return), wipe it now so the user
@@ -860,7 +862,76 @@ async fn run_inner(
 ///
 /// Runs on a blocking thread because both Parakeet and llama.cpp loads do
 /// substantial synchronous I/O.
+pub fn idle_unload_enabled(state: &AppState) -> bool {
+    let db = state.db.lock().unwrap();
+    settings::get(&db, "unload_local_model_when_idle")
+        .map(|v| v == "true")
+        .unwrap_or(false)
+}
+
+pub fn schedule_idle_unload(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let generation = state.bump_model_idle_generation();
+    if !idle_unload_enabled(&state) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(LOCAL_MODEL_IDLE_TIMEOUT).await;
+        let state = app.state::<AppState>();
+        if !state.is_model_idle_generation(generation)
+            || !state.is_idle()
+            || !idle_unload_enabled(&state)
+        {
+            return;
+        }
+        crate::transcribe::local::whisper::unload(&app).await;
+        let mut parakeet = state.parakeet_engine.lock().unwrap();
+        if parakeet.take().is_some() {
+            log::info!("Unloaded local Parakeet model after idle timeout");
+        }
+    });
+}
+
+pub fn on_idle_unload_setting_changed(app: AppHandle) {
+    let state = app.state::<AppState>();
+    if idle_unload_enabled(&state) {
+        schedule_idle_unload(app);
+    } else {
+        state.bump_model_idle_generation();
+        prewarm(app);
+    }
+}
+
+/// Reload the selected local speech model in the background as soon as
+/// recording starts, overlapping the ~1.4s model load with the user's speech.
+pub fn warm_for_recording(app: AppHandle) {
+    let state = app.state::<AppState>();
+    state.bump_model_idle_generation();
+    warm_local_speech_models(app);
+}
+
 pub fn prewarm(app: AppHandle) {
+    let state = app.state::<AppState>();
+    if idle_unload_enabled(&state) {
+        let whisper_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::transcribe::local::whisper::unload_if_unselected(&whisper_app).await;
+        });
+        let speech_model = {
+            let db = state.db.lock().unwrap();
+            settings::get(&db, "speech_model").unwrap_or_default()
+        };
+        if parakeet_spec_for(&speech_model).is_none() {
+            *state.parakeet_engine.lock().unwrap() = None;
+        }
+        schedule_idle_unload(app);
+        return;
+    }
+    state.bump_model_idle_generation();
+    warm_local_speech_models(app);
+}
+
+fn warm_local_speech_models(app: AppHandle) {
     let whisper_app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(error) = crate::transcribe::local::whisper::prewarm(&whisper_app).await {
@@ -1500,5 +1571,18 @@ mod tests {
         for speech in ["Hi", "42", "你好", "Åland"] {
             assert!(has_spoken_content(speech), "expected spoken content for {speech:?}");
         }
+    }
+
+    #[test]
+    fn idle_unload_defaults_off_and_generation_counter_invalidates_stale_timers() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::run_migrations(&conn).unwrap();
+        let state = AppState::new(conn);
+        assert!(!idle_unload_enabled(&state));
+        let g1 = state.bump_model_idle_generation();
+        assert!(state.is_model_idle_generation(g1));
+        let g2 = state.bump_model_idle_generation();
+        assert!(!state.is_model_idle_generation(g1));
+        assert!(state.is_model_idle_generation(g2));
     }
 }

@@ -46,6 +46,8 @@ pub fn save_setting(app: AppHandle, state: State<AppState>, key: String, value: 
     drop(db);
     if changed && key == "speech_model" {
         crate::pipeline::prewarm(app);
+    } else if changed && key == "unload_local_model_when_idle" {
+        crate::pipeline::on_idle_unload_setting_changed(app);
     }
     Ok(())
 }

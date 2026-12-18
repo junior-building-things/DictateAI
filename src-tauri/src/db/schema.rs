@@ -87,6 +87,7 @@ pub fn run_migrations(conn: &Connection) -> AppResult<()> {
             ('auto_copy', 'true'),
             ('auto_paste', 'true'),
             ('auto_add_vocabulary', 'true'),
+            ('unload_local_model_when_idle', 'false'),
             ('sound_enabled', 'true'),
             ('max_recording_seconds', '1200');
 

@@ -90,6 +90,9 @@ export interface HotkeyState {
   /** When true, editing a dictation in History pops a toast offering to
    * add any new proper-noun-shaped word to the vocabulary. Off → silent. */
   autoAddVocabulary: boolean;
+  /** When true, unload local speech models after 10 minutes idle to free RAM
+   * and reload them in the background when recording starts. */
+  unloadLocalModelWhenIdle: boolean;
 }
 
 export interface UpdateState {
@@ -137,6 +140,7 @@ const defaultHotkeySettings: HotkeyState = {
   mode: "hold",
   autoPaste: true,
   autoAddVocabulary: true,
+  unloadLocalModelWhenIdle: false,
 };
 
 const defaultUpdateState: UpdateState = {
@@ -536,6 +540,11 @@ function deriveHotkeyState(settings: Map<string, string>): HotkeyState {
       "auto_add_vocabulary",
       defaultHotkeySettings.autoAddVocabulary,
     ),
+    unloadLocalModelWhenIdle: readBooleanSetting(
+      settings,
+      "unload_local_model_when_idle",
+      defaultHotkeySettings.unloadLocalModelWhenIdle,
+    ),
   };
 }
 
@@ -583,6 +592,7 @@ async function persistHotkeySettings(
       saveSetting("auto_paste", String(next.autoPaste)),
       saveSetting("auto_copy", "false"),
       saveSetting("auto_add_vocabulary", String(next.autoAddVocabulary)),
+      saveSetting("unload_local_model_when_idle", String(next.unloadLocalModelWhenIdle)),
     ]);
   } catch (error) {
     setState(previous);

@@ -4,6 +4,7 @@ import {
   BookText,
   Check,
   ClipboardPaste,
+  Cpu,
   Hand,
   Keyboard,
   Lock,
@@ -309,6 +310,34 @@ export const Home = () => {
                   next
                     ? "Auto-add vocabulary on. Corrected words are added after edits."
                     : "Auto-add vocabulary off. Edits won't add words.",
+                );
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="s-row">
+          <div className="s-icon">
+            <Cpu strokeWidth={2} />
+          </div>
+          <div className="s-body">
+            <div className="s-label">Unload local model when idle</div>
+            <div className="s-desc">
+              Free local speech model memory after 10 minutes of inactivity. Reloads automatically while you speak.
+            </div>
+          </div>
+          <div className="s-control">
+            <button
+              type="button"
+              aria-pressed={hotkeySettings.unloadLocalModelWhenIdle}
+              className={`toggle ${hotkeySettings.unloadLocalModelWhenIdle ? "on" : ""}`}
+              onClick={() => {
+                const next = !hotkeySettings.unloadLocalModelWhenIdle;
+                void setHotkeySettings({ unloadLocalModelWhenIdle: next });
+                toast.info(
+                  next
+                    ? "Idle unload on. Local speech models free memory after 10 minutes idle."
+                    : "Idle unload off. Local speech models stay preloaded.",
                 );
               }}
             />

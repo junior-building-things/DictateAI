@@ -110,6 +110,7 @@ fn apply_remote(app: &AppHandle, keys: &[String], deletions_allowed: bool) -> bo
     let mut changed = false;
     let mut new_hotkey = None;
     let mut speech_changed = false;
+    let mut idle_unload_changed = false;
     {
         let db = state.db.lock().unwrap();
         let local_terms = vocabulary::get_all(&db).unwrap_or_default();
@@ -127,6 +128,7 @@ fn apply_remote(app: &AppHandle, keys: &[String], deletions_allowed: bool) -> bo
                 } else if settings::set(&db, name, &value).is_ok() {
                     changed = true;
                     speech_changed |= name == "speech_model";
+                    idle_unload_changed |= name == "unload_local_model_when_idle";
                 }
             } else if key.starts_with(TERM_PREFIX) {
                 let local = local_terms.iter().find(|t| term_key(&t.term) == *key);
@@ -156,6 +158,8 @@ fn apply_remote(app: &AppHandle, keys: &[String], deletions_allowed: bool) -> bo
     }
     if speech_changed {
         crate::pipeline::prewarm(app.clone());
+    } else if idle_unload_changed {
+        crate::pipeline::on_idle_unload_setting_changed(app.clone());
     }
     changed
 }

@@ -114,6 +114,10 @@ fn start_recording(
         return;
     }
 
+    // Overlap local speech model reload (~1.4s) with the user's speech when
+    // the model was unloaded during idle.
+    crate::pipeline::warm_for_recording(app.clone());
+
     // Auto-stop at the configured maximum duration so long recordings are
     // captured-and-transcribed rather than discarded on release. Scheduled
     // before the mode-dependent placeholder block below, which can return
@@ -271,6 +275,7 @@ pub fn on_released(
 fn return_to_idle(app: &AppHandle, app_state: &AppState) {
     app_state.set_state(STATE_IDLE);
     let _ = tauri::Emitter::emit(app, "state-changed", "idle");
+    crate::pipeline::schedule_idle_unload(app.clone());
 }
 
 fn sound_enabled(app_state: &AppState) -> bool {
