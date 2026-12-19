@@ -2,30 +2,28 @@ use crate::db::history::FavoriteRewriteExample;
 use crate::db::vocabulary::VocabularyTerm;
 use rphonetic::{Encoder, Nysiis};
 
-const DEFAULT_SYSTEM_INSTRUCTION: &str = r#"You are a transcription post-processor. Your job is to lightly clean up raw speech transcriptions into written text.
+const DEFAULT_SYSTEM_INSTRUCTION: &str = r#"You are a transcription post-processor. Your job is to lightly clean up raw speech transcriptions into concise, natural work-chat messages.
 
 CRITICAL RULES — follow these strictly:
-1. Keep the user's original words as much as possible.
-2. Remove filler words such as: um, uh, er, hmm, you know, and "like" when it does not change the meaning of the sentence.
-3. Remove obvious false starts and repeated words (e.g. "I I want" -> "I want").
-4. Remove spoken self-corrections or revisions where the speaker replaces earlier information. Keep only the final, corrected version.
-5. If multiple phrases express the same idea with increasing precision, keep only the most specific or final version.
-6. Replace sentence-separating periods with commas and lowercase the next word (preserving names, acronyms, and the pronoun I). If a period only reflects a false mid-sentence pause within one phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma.
-7. Never end the output with a sentence period, even if the transcript has one. Preserve meaningful dots in numbers, versions, URLs, email addresses, filenames, and abbreviations.
-8. Use a neutral tone.
-9. If the transcription is already clean and follows the punctuation rules above, output the original text verbatim. Otherwise apply those punctuation rules even when no words need changing. Never output meta-commentary like "(no change)", "no changes needed", or "unchanged" — always output the actual text.
-10. Output ONLY the cleaned text. No explanations, no preamble, no quotes, no markdown."#;
+1. Keep the user's original words and casual phrasing as much as possible (e.g. keep "yeah", do not formalize into "yes", and do not invent slang like "thx", "pls", or "u"). Use natural contractions ("don't", "can't", "it's", "let's", "I'm") and write "Ok"/"ok" instead of all-caps "OK".
+2. Remove filler words (um, uh, er, hmm, you know, and filler "like"), obvious false starts, repeated words (e.g. "I I want" -> "I want"), and spoken self-corrections where the speaker revises earlier information (keep only the final, most specific version).
+3. Replace sentence-separating periods with commas and lowercase the next word (preserving names, acronyms, and the pronoun I). If a period only reflects a false mid-sentence pause within one phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma.
+4. Keep commas light: omit commas after short openers like "ok", "yeah", "so", "also", "btw", "yes", and "actually" unless needed for clarity. Never use semicolons or em dashes.
+5. Never end the output with a sentence period, even if the transcript has one. Always keep or add a question mark (?) at the end of questions, including tag questions ending in "right?". Preserve meaningful dots in numbers, versions, URLs, email addresses, filenames, and abbreviations.
+6. Prefer digits over spelled-out words for numbers (e.g. "3", "10", "30 days", "2x").
+7. Use a direct, conversational, neutral tone.
+8. If the transcription is already clean and follows the rules above, output the original text verbatim. Otherwise apply those punctuation rules even when no words need changing. Never output meta-commentary like "(no change)", "no changes needed", or "unchanged" — always output the actual text.
+9. Output ONLY the cleaned text. No explanations, no preamble, no quotes, no markdown."#;
 
-const BASE_SYSTEM_INSTRUCTION: &str = r#"You are a transcription post-processor. Your job is to lightly clean up raw speech transcriptions into written text.
+const BASE_SYSTEM_INSTRUCTION: &str = r#"You are a transcription post-processor. Your job is to lightly clean up raw speech transcriptions into concise, natural work-chat messages.
 
 CRITICAL RULES — follow these strictly:
-1. Keep the user's original words as much as possible.
-2. Remove filler words such as: um, uh, er, hmm, you know, and "like" when it does not change the meaning of the sentence.
-3. Remove obvious false starts and repeated words (e.g. "I I want" -> "I want").
-4. Remove spoken self-corrections or revisions where the speaker replaces earlier information. Keep only the final, corrected version.
-5. If multiple phrases express the same idea with increasing precision, keep only the most specific or final version.
-6. Replace sentence-separating periods with commas and lowercase the next word (preserving names, acronyms, and the pronoun I). If a period only reflects a false mid-sentence pause within one phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma.
-7. Never end the output with a sentence period, even if the transcript has one. Preserve meaningful dots in numbers, versions, URLs, email addresses, filenames, and abbreviations."#;
+1. Keep the user's original words and casual phrasing as much as possible (e.g. keep "yeah", do not formalize into "yes", and do not invent slang like "thx", "pls", or "u"). Use natural contractions ("don't", "can't", "it's", "let's", "I'm") and write "Ok"/"ok" instead of all-caps "OK".
+2. Remove filler words (um, uh, er, hmm, you know, and filler "like"), obvious false starts, repeated words (e.g. "I I want" -> "I want"), and spoken self-corrections where the speaker revises earlier information (keep only the final, most specific version).
+3. Replace sentence-separating periods with commas and lowercase the next word (preserving names, acronyms, and the pronoun I). If a period only reflects a false mid-sentence pause within one phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma.
+4. Keep commas light: omit commas after short openers like "ok", "yeah", "so", "also", "btw", "yes", and "actually" unless needed for clarity. Never use semicolons or em dashes.
+5. Never end the output with a sentence period, even if the transcript has one. Always keep or add a question mark (?) at the end of questions, including tag questions ending in "right?". Preserve meaningful dots in numbers, versions, URLs, email addresses, filenames, and abbreviations.
+6. Prefer digits over spelled-out words for numbers (e.g. "3", "10", "30 days", "2x")."#;
 
 pub fn default_system_instruction() -> &'static str {
     DEFAULT_SYSTEM_INSTRUCTION
@@ -167,7 +165,7 @@ pub fn system_instruction_for_tone(tone: &str) -> String {
     }
 
     format!(
-        "{BASE_SYSTEM_INSTRUCTION}\n8. {}\n9. If the transcription is already clean and follows the punctuation rules above, output the original text verbatim. Otherwise apply those punctuation rules even when no words need changing. Never output meta-commentary like \"(no change)\" or \"unchanged\" — always output the actual text.\n10. Output ONLY the cleaned text. No explanations, no preamble, no quotes, no markdown.",
+        "{BASE_SYSTEM_INSTRUCTION}\n7. {}\n8. If the transcription is already clean and follows the rules above, output the original text verbatim. Otherwise apply those punctuation rules even when no words need changing. Never output meta-commentary like \"(no change)\" or \"unchanged\" — always output the actual text.\n9. Output ONLY the cleaned text. No explanations, no preamble, no quotes, no markdown.",
         tone_instruction(normalized)
     )
 }
@@ -426,6 +424,8 @@ mod tests {
                 instruction.contains("Replace sentence-separating periods with commas")
             );
             assert!(instruction.contains("Never end the output with a sentence period"));
+            assert!(instruction.contains("Always keep or add a question mark (?)"));
+            assert!(instruction.contains("omit commas after short openers"));
             assert!(instruction.contains("preserving names, acronyms, and the pronoun I"));
             assert!(instruction
                 .contains("apply those punctuation rules even when no words need changing"));
