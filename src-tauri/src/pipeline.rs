@@ -738,13 +738,18 @@ async fn run_inner(
     };
     let rewritten = prompt::apply_vocabulary_mappings(&rewritten, &vocab_terms);
     // Apply the same style to every provider, including raw-transcript fallbacks.
-    let output_language = if translation_language != "same" {
-        translation_language.as_str()
+    // Skip period stripping/comma conversion when the user explicitly spoke
+    // "period" / "full stop" so intentional periods placed by the LLM survive.
+    let rewritten = if local_cleanup::has_spoken_period(&raw_text) {
+        rewritten
     } else {
-        spoken_language.as_str()
+        let output_language = if translation_language != "same" {
+            translation_language.as_str()
+        } else {
+            spoken_language.as_str()
+        };
+        normalize_rewritten_punctuation(app, &rewritten, &vocab_terms, output_language).await
     };
-    let rewritten =
-        normalize_rewritten_punctuation(app, &rewritten, &vocab_terms, output_language).await;
     let model_used = format!("{} + {}", speech_model_used, rewrite_model_used);
 
     // Usage telemetry — drives the Dashboard's Tokens + Cost tiles. Tokens

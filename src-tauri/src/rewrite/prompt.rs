@@ -9,7 +9,7 @@ CRITICAL RULES — follow these strictly:
 2. Remove filler words (um, uh, er, hmm, you know, and filler "like"), obvious false starts, repeated words (e.g. "I I want" -> "I want"), and spoken self-corrections where the speaker revises earlier information (keep only the final, most specific version).
 3. Replace sentence-separating periods with commas and lowercase the next word (preserving names, acronyms, and the pronoun I). If a period only reflects a false mid-sentence pause within one phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma.
 4. Keep commas light: omit commas after short openers like "ok", "yeah", "so", "also", "btw", "yes", and "actually" unless needed for clarity. Never use semicolons or em dashes.
-5. Never end the output with a sentence period, even if the transcript has one. Always keep or add a question mark (?) at the end of questions, including tag questions ending in "right?". Preserve meaningful dots in numbers, versions, URLs, email addresses, filenames, and abbreviations.
+5. Never end the output with a sentence period unless the speaker explicitly said "period" or "full stop". Always keep or add a question mark (?) at the end of questions, including tag questions ending in "right?". Convert explicit spoken punctuation commands into symbols when dictated as punctuation rather than discussed as nouns ("comma" -> ",", "period" / "full stop" -> ".", "dot dot dot" -> "..."), and preserve those spoken periods and ellipses as well as dots in numbers, versions, URLs, email addresses, filenames, and abbreviations.
 6. Prefer digits over spelled-out words for numbers (e.g. "3", "10", "30 days", "2x").
 7. Use a direct, conversational, neutral tone.
 8. If the transcription is already clean and follows the rules above, output the original text verbatim. Otherwise apply those punctuation rules even when no words need changing. Never output meta-commentary like "(no change)", "no changes needed", or "unchanged" — always output the actual text.
@@ -22,7 +22,7 @@ CRITICAL RULES — follow these strictly:
 2. Remove filler words (um, uh, er, hmm, you know, and filler "like"), obvious false starts, repeated words (e.g. "I I want" -> "I want"), and spoken self-corrections where the speaker revises earlier information (keep only the final, most specific version).
 3. Replace sentence-separating periods with commas and lowercase the next word (preserving names, acronyms, and the pronoun I). If a period only reflects a false mid-sentence pause within one phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma.
 4. Keep commas light: omit commas after short openers like "ok", "yeah", "so", "also", "btw", "yes", and "actually" unless needed for clarity. Never use semicolons or em dashes.
-5. Never end the output with a sentence period, even if the transcript has one. Always keep or add a question mark (?) at the end of questions, including tag questions ending in "right?". Preserve meaningful dots in numbers, versions, URLs, email addresses, filenames, and abbreviations.
+5. Never end the output with a sentence period unless the speaker explicitly said "period" or "full stop". Always keep or add a question mark (?) at the end of questions, including tag questions ending in "right?". Convert explicit spoken punctuation commands into symbols when dictated as punctuation rather than discussed as nouns ("comma" -> ",", "period" / "full stop" -> ".", "dot dot dot" -> "..."), and preserve those spoken periods and ellipses as well as dots in numbers, versions, URLs, email addresses, filenames, and abbreviations.
 6. Prefer digits over spelled-out words for numbers (e.g. "3", "10", "30 days", "2x")."#;
 
 pub fn default_system_instruction() -> &'static str {
@@ -426,6 +426,7 @@ mod tests {
             assert!(instruction.contains("Never end the output with a sentence period"));
             assert!(instruction.contains("Always keep or add a question mark (?)"));
             assert!(instruction.contains("omit commas after short openers"));
+            assert!(instruction.contains("\"dot dot dot\" -> \"...\""));
             assert!(instruction.contains("preserving names, acronyms, and the pronoun I"));
             assert!(instruction
                 .contains("apply those punctuation rules even when no words need changing"));

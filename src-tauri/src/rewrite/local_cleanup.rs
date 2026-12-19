@@ -120,6 +120,23 @@ fn sentence_case(input: &str) -> String {
     result
 }
 
+/// Returns true when the raw transcript contains an explicit spoken period
+/// command ("period" or "full stop"), so post-processing preserves periods
+/// that the LLM intentionally kept.
+pub fn has_spoken_period(raw_text: &str) -> bool {
+    let words: Vec<String> = raw_text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if words.iter().any(|word| word == "period") {
+        return true;
+    }
+    words
+        .windows(2)
+        .any(|pair| pair[0] == "full" && pair[1] == "stop")
+}
+
 /// Normalize sentence punctuation without changing words or meaningful dots.
 pub fn normalize_punctuation(input: &str) -> String {
     normalize_punctuation_with_case(input, |_| true)
@@ -173,6 +190,12 @@ where
         while let Some(&(next, '.')) = chars.peek() {
             chars.next();
             end = next + 1;
+        }
+        // Preserve ellipses ("..." or "..") verbatim instead of turning them
+        // into commas or stripping them.
+        if end - index >= 2 {
+            output.push_str(&text[index..end]);
+            continue;
         }
         let closing_end = text[end..]
             .char_indices()
@@ -353,7 +376,12 @@ mod tests {
         for (input, expected) in [
             ("", ""),
             ("   ", ""),
-            ("Wait... Next...", "Wait, next"),
+            ("Wait... Next...", "Wait... Next..."),
+            ("Write listening...", "Write listening..."),
+            (
+                "The L from listening... is still there.",
+                "The L from listening... is still there",
+            ),
             (
                 "He said \"hello.\" Then left.",
                 "He said \"hello\", then left",
@@ -388,5 +416,14 @@ mod tests {
             normalize_punctuation_with_case(input, |word| word != "Sunsticker"),
             "Makes sense, Sunsticker PV is negative, what's next"
         );
+    }
+
+    #[test]
+    fn detects_explicit_spoken_period_commands() {
+        assert!(has_spoken_period("Send it now period."));
+        assert!(has_spoken_period("First part, PERIOD, second part"));
+        assert!(has_spoken_period("End here full stop."));
+        assert!(!has_spoken_period("Periodic check on it."));
+        assert!(!has_spoken_period("Show me the mock."));
     }
 }
