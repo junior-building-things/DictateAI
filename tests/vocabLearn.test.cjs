@@ -14,12 +14,23 @@ const compiled = ts.transpileModule(source, {
 function learner(overrides = {}) {
   const added = [];
   const checked = [];
+  const phoneticRequests = [];
   const ordinary = new Set(["fully", "can't", "dec", "implemented", "comment", "issue"]);
+  const phonetics = {
+    Sinead: "shin-AYD",
+    ByteCloud: "BITE-klowd",
+    Jiannan: "jyen-nahn",
+    "O'Connor": "oh-KON-er",
+  };
   const commands = {
     getVocabulary: async () => [],
     filterUnknownVocabularyTerms: async (terms) => {
       checked.push(...terms);
       return terms.filter((term) => !ordinary.has(term.toLowerCase().replaceAll("\u2019", "'")));
+    },
+    generatePhonetic: async (term) => {
+      phoneticRequests.push(term);
+      return phonetics[term] ?? "";
     },
     addVocabularyTerm: async (...args) => added.push(args),
     ...overrides,
@@ -33,7 +44,7 @@ function learner(overrides = {}) {
     console: { log() {} },
   };
   vm.runInNewContext(compiled, context);
-  return { ...context.exports, added, checked };
+  return { ...context.exports, added, checked, phoneticRequests };
 }
 
 for (const [before, after] of [
@@ -59,13 +70,14 @@ test("capitalization does not bypass the existing common-word filter", () => {
   assert.deepEqual(Array.from(app.extractCorrections("Please check hear in this message", "Please check Here in this message", [])), []);
 });
 
-test("still learns unfamiliar names and jargon without metadata", async () => {
+test("learns unfamiliar names and jargon with generated phonetic pronunciations", async () => {
   const app = learner();
   await app.learnNewVocabTerms("Please ask Shunade about ByteClowd today", "Please ask Sinead about ByteCloud today");
   assert.deepEqual(app.added, [
-    ["Sinead", null, null, "learned"],
-    ["ByteCloud", null, null, "learned"],
+    ["Sinead", "shin-AYD", null, "learned"],
+    ["ByteCloud", "BITE-klowd", null, "learned"],
   ]);
+  assert.deepEqual(app.phoneticRequests, ["Sinead", "ByteCloud"]);
 });
 
 test("strips possessive endings so name corrections learn the base name", async () => {
@@ -75,9 +87,26 @@ test("strips possessive endings so name corrections learn the base name", async 
     "Based on Jiannan's data and O'Connor\u2019s notes, check this",
   );
   assert.deepEqual(app.added, [
-    ["Jiannan", null, null, "learned"],
-    ["O'Connor", null, null, "learned"],
+    ["Jiannan", "jyen-nahn", null, "learned"],
+    ["O'Connor", "oh-KON-er", null, "learned"],
   ]);
+  assert.deepEqual(app.phoneticRequests, ["Jiannan", "O'Connor"]);
+});
+
+test("falls back to null phonetic when phonetic generation fails or returns invalid text", async () => {
+  const failing = learner({
+    generatePhonetic: async () => {
+      throw new Error("API key missing");
+    },
+  });
+  await failing.learnNewVocabTerms("Please ask Shunade today", "Please ask Sinead today");
+  assert.deepEqual(failing.added, [["Sinead", null, null, "learned"]]);
+
+  const multiline = learner({
+    generatePhonetic: async () => "Line one\nLine two",
+  });
+  await multiline.learnNewVocabTerms("Please ask Shunade today", "Please ask Sinead today");
+  assert.deepEqual(multiline.added, [["Sinead", null, null, "learned"]]);
 });
 
 test("ignores possessive-only edits and skips possessive when base term is already known", () => {

@@ -693,6 +693,7 @@ pub async fn generate_phonetic(
 Given a single word or token, reply with ONLY the phonetic, hyphenated by syllable, no quotes, no explanation. \
 Examples:\n\
   Seedream -> SEE-dream\n\
+  Jiannan -> jyen-nahn\n\
   OAuth -> OH-auth\n\
   ByteDance -> BITE-dance\n\
   kubectl -> KOO-buh-cuhl\n\
@@ -724,6 +725,10 @@ Examples:\n\
     // despite the prompt — small instruct models love wrapping output in "".
     let cleaned = outcome
         .text
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
         .trim()
         .trim_matches(|c: char| c == '"' || c == '\'' || c == '`')
         .trim()

@@ -1,4 +1,9 @@
-import { addVocabularyTerm, filterUnknownVocabularyTerms, getVocabulary } from "./commands";
+import {
+  addVocabularyTerm,
+  filterUnknownVocabularyTerms,
+  generatePhonetic,
+  getVocabulary,
+} from "./commands";
 
 /**
  * "Learn from corrections" — diff a pasted dictation against the user's
@@ -49,6 +54,15 @@ const COMMON_WORDS = new Set(
 
 /** Category stamped on auto-learned terms, so their origin stays visible. */
 const LEARNED_CATEGORY = "learned";
+const MAX_PHONETIC_LENGTH = 60;
+
+function sanitizePhonetic(value: string): string | null {
+  const cleaned = value.trim().replace(/^["'`]+|["'`]+$/g, "").trim();
+  if (!cleaned || cleaned.length > MAX_PHONETIC_LENGTH || /[\r\n]/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
 
 /** Levenshtein edit distance. */
 function editDistance(a: string, b: string): number {
@@ -258,11 +272,15 @@ export async function learnNewVocabTerms(
   );
 
   for (const term of corrections) {
+    let phonetic: string | null = null;
     try {
-      // No phonetic: generating one costs an LLM round trip per correction,
-      // and the term itself is what the rewrite prompt needs. Users can add
-      // a phonetic by hand in the Vocabulary tab.
-      await addVocabularyTerm(term, null, null, LEARNED_CATEGORY);
+      phonetic = sanitizePhonetic(await generatePhonetic(term));
+    } catch (error) {
+      console.log(`[vocab-learn] could not generate phonetic for "${term}": ${String(error)}`);
+    }
+
+    try {
+      await addVocabularyTerm(term, phonetic, null, LEARNED_CATEGORY);
     } catch (error) {
       // A duplicate (UNIQUE on term) or a write failure shouldn't stop the
       // rest of the batch.
