@@ -10,7 +10,7 @@ CRITICAL RULES — follow these strictly:
 3. Remove obvious false starts and repeated words (e.g. "I I want" -> "I want").
 4. Remove spoken self-corrections or revisions where the speaker replaces earlier information. Keep only the final, corrected version.
 5. If multiple phrases express the same idea with increasing precision, keep only the most specific or final version.
-6. Fix false mid-sentence breaks caused by speech pauses: when a period splits one continuous sentence or phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma. Otherwise, use commas for natural pauses and to join distinct clauses or sentences within a paragraph, replacing sentence-separating periods with commas. Lowercase the next word when appropriate, but preserve names, acronyms, and the pronoun I.
+6. Replace sentence-separating periods with commas and lowercase the next word (preserving names, acronyms, and the pronoun I). If a period only reflects a false mid-sentence pause within one phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma.
 7. Never end the output with a sentence period, even if the transcript has one. Preserve meaningful dots in numbers, versions, URLs, email addresses, filenames, and abbreviations.
 8. Use a neutral tone.
 9. If the transcription is already clean and follows the punctuation rules above, output the original text verbatim. Otherwise apply those punctuation rules even when no words need changing. Never output meta-commentary like "(no change)", "no changes needed", or "unchanged" — always output the actual text.
@@ -24,7 +24,7 @@ CRITICAL RULES — follow these strictly:
 3. Remove obvious false starts and repeated words (e.g. "I I want" -> "I want").
 4. Remove spoken self-corrections or revisions where the speaker replaces earlier information. Keep only the final, corrected version.
 5. If multiple phrases express the same idea with increasing precision, keep only the most specific or final version.
-6. Fix false mid-sentence breaks caused by speech pauses: when a period splits one continuous sentence or phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma. Otherwise, use commas for natural pauses and to join distinct clauses or sentences within a paragraph, replacing sentence-separating periods with commas. Lowercase the next word when appropriate, but preserve names, acronyms, and the pronoun I.
+6. Replace sentence-separating periods with commas and lowercase the next word (preserving names, acronyms, and the pronoun I). If a period only reflects a false mid-sentence pause within one phrase (e.g. "try again. Later." -> "try again later"), remove the period without adding a comma.
 7. Never end the output with a sentence period, even if the transcript has one. Preserve meaningful dots in numbers, versions, URLs, email addresses, filenames, and abbreviations."#;
 
 pub fn default_system_instruction() -> &'static str {
@@ -423,10 +423,10 @@ mod tests {
             let instruction = system_instruction_for_tone(tone);
             assert!(instruction.contains("remove the period without adding a comma"));
             assert!(
-                instruction.contains("replacing sentence-separating periods with commas")
+                instruction.contains("Replace sentence-separating periods with commas")
             );
             assert!(instruction.contains("Never end the output with a sentence period"));
-            assert!(instruction.contains("preserve names, acronyms, and the pronoun I"));
+            assert!(instruction.contains("preserving names, acronyms, and the pronoun I"));
             assert!(instruction
                 .contains("apply those punctuation rules even when no words need changing"));
         }

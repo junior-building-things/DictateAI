@@ -122,14 +122,53 @@ fn sentence_case(input: &str) -> String {
 
 /// Normalize sentence punctuation without changing words or meaningful dots.
 pub fn normalize_punctuation(input: &str) -> String {
+    normalize_punctuation_with_case(input, |_| true)
+}
+
+/// Return candidate capitalized words that immediately follow a sentence-separating
+/// period that `normalize_punctuation` would convert to a comma.
+pub fn period_followed_words(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let _ = normalize_punctuation_with_case(input, |word| {
+        words.push(word.to_string());
+        false
+    });
+    words
+}
+
+/// Normalize sentence punctuation and lowercase the word following each
+/// period-to-comma conversion when `should_lowercase` approves it. Acronyms,
+/// CamelCase terms, alphanumeric codes, and the pronoun `I` (with contractions)
+/// are always preserved.
+pub fn normalize_punctuation_with_case<F>(input: &str, mut should_lowercase: F) -> String
+where
+    F: FnMut(&str) -> bool,
+{
     let text = input.trim();
     let mut output = String::with_capacity(text.len());
     let mut chars = text.char_indices().peekable();
+    let mut lowercase_next = false;
     while let Some((index, ch)) = chars.next() {
         if ch != '.' {
+            if lowercase_next {
+                if matches!(ch, ' ' | '\t') {
+                    output.push(ch);
+                    continue;
+                }
+                lowercase_next = false;
+                if let Some(word) = extract_leading_word(&text[index..]) {
+                    if is_lowercase_candidate(word) && should_lowercase(word) {
+                        for lower in ch.to_lowercase() {
+                            output.push(lower);
+                        }
+                        continue;
+                    }
+                }
+            }
             output.push(ch);
             continue;
         }
+        lowercase_next = false;
         let mut end = index + 1;
         while let Some(&(next, '.')) = chars.peek() {
             chars.next();
@@ -183,9 +222,52 @@ pub fn normalize_punctuation(input: &str) -> String {
                 .starts_with(['\n', '\r'])
         {
             output.push(',');
+            lowercase_next = true;
         }
     }
     output
+}
+
+fn extract_leading_word(s: &str) -> Option<&str> {
+    let mut end = 0;
+    let mut chars = s.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if ch.is_alphabetic() {
+            end = idx + ch.len_utf8();
+        } else if matches!(ch, '\'' | '\u{2019}')
+            && end > 0
+            && chars.peek().is_some_and(|(_, next)| next.is_alphabetic())
+        {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    // Skip alphanumeric codes like H5, Q1, P0, V2.
+    if s[end..].chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    Some(&s[..end])
+}
+
+fn is_lowercase_candidate(word: &str) -> bool {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_uppercase() {
+        return false;
+    }
+    // Preserve acronyms and CamelCase (OK, PV, TTADK, ModelArk, McDonald).
+    if chars.any(|ch| ch.is_uppercase()) {
+        return false;
+    }
+    // Preserve the English pronoun "I" and its contractions.
+    let normalized = word.replace('\u{2019}', "'");
+    !matches!(normalized.as_str(), "I" | "I'm" | "I've" | "I'll" | "I'd")
 }
 
 fn is_abbreviation(word: &str) -> bool {
@@ -238,12 +320,12 @@ mod tests {
             ),
             (
                 "Then the name in the model selector is also wrong. Fix it.",
-                "Then the name in the model selector is also wrong, Fix it",
+                "Then the name in the model selector is also wrong, fix it",
             ),
             ("Already clean", "Already clean"),
             ("Is it ready?", "Is it ready?"),
             ("Ship it!", "Ship it!"),
-            ("So did I. Then we left.", "So did I, Then we left"),
+            ("So did I. Then we left.", "So did I, then we left"),
             ("So did I.", "So did I"),
         ] {
             assert_eq!(rewrite(input, options), expected);
@@ -262,7 +344,7 @@ mod tests {
         }
         assert_eq!(
             normalize_punctuation("Use v1.0.34. Restart."),
-            "Use v1.0.34, Restart"
+            "Use v1.0.34, restart"
         );
     }
 
@@ -271,10 +353,10 @@ mod tests {
         for (input, expected) in [
             ("", ""),
             ("   ", ""),
-            ("Wait... Next...", "Wait, Next"),
+            ("Wait... Next...", "Wait, next"),
             (
                 "He said \"hello.\" Then left.",
-                "He said \"hello\", Then left",
+                "He said \"hello\", then left",
             ),
             (
                 "First paragraph.\nNext paragraph.",
@@ -282,10 +364,29 @@ mod tests {
             ),
             (
                 "Use (the server.) Then restart.",
-                "Use (the server), Then restart",
+                "Use (the server), then restart",
             ),
         ] {
             assert_eq!(normalize_punctuation(input), expected);
         }
+    }
+
+    #[test]
+    fn punctuation_lowercases_ordinary_words_and_preserves_i_acronyms_and_approved_names() {
+        assert_eq!(
+            normalize_punctuation(
+                "Read it. What's your thoughts? I'm ready. I left. OK then. ModelArk works. H5 too."
+            ),
+            "Read it, what's your thoughts? I'm ready, I left, OK then, ModelArk works, H5 too"
+        );
+        let input = "Makes sense. Sunsticker PV is negative. What's next.";
+        assert_eq!(
+            period_followed_words(input),
+            vec!["Sunsticker".to_string(), "What's".to_string()]
+        );
+        assert_eq!(
+            normalize_punctuation_with_case(input, |word| word != "Sunsticker"),
+            "Makes sense, Sunsticker PV is negative, what's next"
+        );
     }
 }

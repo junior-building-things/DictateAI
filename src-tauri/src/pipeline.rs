@@ -738,7 +738,13 @@ async fn run_inner(
     };
     let rewritten = prompt::apply_vocabulary_mappings(&rewritten, &vocab_terms);
     // Apply the same style to every provider, including raw-transcript fallbacks.
-    let rewritten = local_cleanup::normalize_punctuation(&rewritten);
+    let output_language = if translation_language != "same" {
+        translation_language.as_str()
+    } else {
+        spoken_language.as_str()
+    };
+    let rewritten =
+        normalize_rewritten_punctuation(app, &rewritten, &vocab_terms, output_language).await;
     let model_used = format!("{} + {}", speech_model_used, rewrite_model_used);
 
     // Usage telemetry — drives the Dashboard's Tokens + Cost tiles. Tokens
@@ -1111,6 +1117,81 @@ fn ensure_run_current(state: &AppState, run_id: u64) -> AppResult<()> {
 
 fn is_cancellation_error(error: &AppError) -> bool {
     matches!(error, AppError::Config(message) if message == "Processing cancelled.")
+}
+
+/// Normalize remaining sentence periods into commas and lowercase ordinary
+/// following words while preserving capitalized vocabulary terms and proper
+/// nouns recognized by the system dictionary.
+async fn normalize_rewritten_punctuation(
+    app: &AppHandle,
+    text: &str,
+    vocabulary: &[vocabulary::VocabularyTerm],
+    language: &str,
+) -> String {
+    let candidates = local_cleanup::period_followed_words(text);
+    if candidates.is_empty() {
+        return local_cleanup::normalize_punctuation_with_case(text, |_| false);
+    }
+
+    let capitalized_vocab: std::collections::HashSet<String> = vocabulary
+        .iter()
+        .filter(|entry| {
+            entry
+                .term
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_uppercase())
+        })
+        .map(|entry| entry.term.to_lowercase())
+        .collect();
+
+    let to_check: Vec<String> = candidates
+        .into_iter()
+        .filter(|word| !capitalized_vocab.contains(&word.to_lowercase()))
+        .collect();
+
+    if to_check.is_empty() {
+        return local_cleanup::normalize_punctuation_with_case(text, |_| false);
+    }
+
+    #[cfg(target_os = "macos")]
+    let unknown_words: Option<std::collections::HashSet<String>> = {
+        let dict_lang = if language.eq_ignore_ascii_case("auto") || language.trim().is_empty() {
+            "en".to_string()
+        } else {
+            language.to_string()
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        if app
+            .run_on_main_thread(move || {
+                let _ = tx.send(crate::spellcheck::unknown_terms(to_check, &dict_lang));
+            })
+            .is_ok()
+        {
+            rx.await
+                .ok()
+                .and_then(Result::ok)
+                .map(|words| words.into_iter().map(|w| w.to_lowercase()).collect())
+        } else {
+            None
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let unknown_words: Option<std::collections::HashSet<String>> = {
+        let _ = (app, language, to_check);
+        None
+    };
+
+    local_cleanup::normalize_punctuation_with_case(text, |word| {
+        let lower = word.to_lowercase();
+        if capitalized_vocab.contains(&lower) {
+            return false;
+        }
+        match &unknown_words {
+            Some(unknown) => !unknown.contains(&lower),
+            None => false,
+        }
+    })
 }
 
 fn sound_enabled(state: &AppState) -> bool {
