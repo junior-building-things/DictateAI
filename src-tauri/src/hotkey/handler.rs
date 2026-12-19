@@ -22,8 +22,16 @@ pub const RECORDING_PLACEHOLDER: &str = "Listening...";
 /// pipeline is running. Replaced with the final rewrite on completion.
 pub const PROCESSING_PLACEHOLDER: &str = "Rewriting...";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptureReadyState {
+    Pending,
+    Ready,
+    Failed,
+}
+
 pub struct HotkeyState {
     pub press_time: Mutex<Option<Instant>>,
+    capture_ready: Mutex<Option<(Instant, tokio::sync::watch::Receiver<CaptureReadyState>)>>,
     pub audio_capture: AudioCaptureHandle,
 }
 
@@ -31,6 +39,7 @@ impl HotkeyState {
     pub fn new() -> AppResult<Self> {
         Ok(Self {
             press_time: Mutex::new(None),
+            capture_ready: Mutex::new(None),
             audio_capture: AudioCaptureHandle::new()?,
         })
     }
@@ -89,23 +98,65 @@ fn start_recording(
     // Emit state change event
     let _ = tauri::Emitter::emit(app, "state-changed", "recording");
 
-    // Play start sound when enabled
-    if sound_enabled(app_state) {
-        if let Err(e) = feedback::play_start() {
-            log::error!("Failed to play start sound: {}", e);
-        }
+    let (ready_watch_tx, ready_watch_rx) =
+        tokio::sync::watch::channel(CaptureReadyState::Pending);
+    {
+        let mut ready_guard = hotkey_state.capture_ready.lock().unwrap();
+        *ready_guard = Some((press_instant, ready_watch_rx));
     }
 
-    // Start audio capture
-    if let Err(e) = hotkey_state.audio_capture.start() {
-        log::error!("Failed to start recording: {}", e);
-        app_state.set_state(STATE_IDLE);
-        let _ = tauri::Emitter::emit(app, "state-changed", "idle");
-        if sound_enabled(app_state) {
-            let _ = feedback::play_error();
+    // Start audio capture (non-blocking). When the stream is already warm,
+    // `ready_rx` resolves in <1 ms; on a cold CoreAudio/TCC open (~1-2 s),
+    // wait until the mic is actually live before playing the start chime or
+    // typing `"Listening..."` so the user isn't prompted to speak into a closed mic.
+    let ready_rx = match hotkey_state.audio_capture.start() {
+        Ok(rx) => rx,
+        Err(e) => {
+            log::error!("Failed to start recording: {}", e);
+            let _ = ready_watch_tx.send(CaptureReadyState::Failed);
+            app_state.set_state(STATE_IDLE);
+            let _ = tauri::Emitter::emit(app, "state-changed", "idle");
+            if sound_enabled(app_state) {
+                let _ = feedback::play_error();
+            }
+            return;
         }
-        return;
-    }
+    };
+
+    let app_for_ready = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match ready_rx.await {
+            Ok(Ok(())) => {
+                let _ = ready_watch_tx.send(CaptureReadyState::Ready);
+                let app_state = app_for_ready.state::<AppState>();
+                let hk = app_for_ready.state::<HotkeyState>();
+                let same_session = *hk.press_time.lock().unwrap() == Some(press_instant);
+                if app_state.is_recording() && same_session && sound_enabled(&app_state) {
+                    if let Err(e) = feedback::play_start() {
+                        log::error!("Failed to play start sound: {}", e);
+                    }
+                }
+            }
+            Ok(Err(e)) => {
+                log::error!("Audio capture failed to open mic: {}", e);
+                let _ = ready_watch_tx.send(CaptureReadyState::Failed);
+                let app_state = app_for_ready.state::<AppState>();
+                let hk = app_for_ready.state::<HotkeyState>();
+                let same_session = *hk.press_time.lock().unwrap() == Some(press_instant);
+                if app_state.is_recording() && same_session {
+                    return_to_idle(&app_for_ready, &app_state);
+                    let _ = tauri::Emitter::emit(&app_for_ready, "pipeline-error", e.to_string());
+                    cleanup_placeholder(&app_state);
+                    if sound_enabled(&app_state) {
+                        let _ = feedback::play_error();
+                    }
+                }
+            }
+            Err(_) => {
+                let _ = ready_watch_tx.send(CaptureReadyState::Failed);
+            }
+        }
+    });
 
     // Overlap local speech model reload (~1.4s) with the user's speech when
     // the model was unloaded during idle.
@@ -159,14 +210,42 @@ pub fn schedule_recording_placeholder(
         }
 
         let app_for_placeholder = app.clone();
+        let ready_snapshot = app
+            .state::<HotkeyState>()
+            .capture_ready
+            .lock()
+            .unwrap()
+            .clone();
+        let expected_session = ready_snapshot.as_ref().map(|(session, _)| *session);
         tauri::async_runtime::spawn(async move {
-            // Wait for the tap key to fully release before we synthesize
-            // keystrokes — otherwise the OS hotkey grab swallows them.
-            // 100ms tested as not enough; 200ms is the empirical minimum
-            // that works reliably across human tap durations.
-            tokio::time::sleep(delay).await;
+            // Overlap the key-release settle delay with mic readiness so warm
+            // opens stay instant while cold CoreAudio/TCC opens never type
+            // `"Listening..."` before the mic is actually capturing.
+            let ((), ready_ok) = tokio::join!(tokio::time::sleep(delay), async move {
+                let Some((_, mut rx)) = ready_snapshot else {
+                    return true;
+                };
+                loop {
+                    let current = *rx.borrow();
+                    match current {
+                        CaptureReadyState::Ready => return true,
+                        CaptureReadyState::Failed => return false,
+                        CaptureReadyState::Pending => {
+                            if rx.changed().await.is_err() {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            });
+            if !ready_ok {
+                return;
+            }
             let state = app_for_placeholder.state::<AppState>();
-            if !state.is_recording() {
+            let hk = app_for_placeholder.state::<HotkeyState>();
+            let same_session = expected_session.is_none()
+                || *hk.press_time.lock().unwrap() == expected_session;
+            if !state.is_recording() || !same_session {
                 return;
             }
             match paste::simulate::insert_text(RECORDING_PLACEHOLDER) {

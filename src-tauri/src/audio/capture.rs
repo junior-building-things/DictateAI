@@ -19,7 +19,7 @@ const PREROLL_MS: u32 = 400;
 
 /// Commands sent to the audio thread
 enum AudioCommand {
-    Start,
+    Start(tokio::sync::oneshot::Sender<AppResult<()>>),
     Stop(mpsc::Sender<AppResult<Vec<f32>>>),
 }
 
@@ -43,10 +43,16 @@ impl AudioCaptureHandle {
         Ok(Self { cmd_tx })
     }
 
-    pub fn start(&self) -> AppResult<()> {
+    /// Request recording start on the dedicated audio thread without blocking
+    /// the caller (which may be the macOS hotkey callback). The returned
+    /// receiver resolves once the CoreAudio stream is actually open and
+    /// capturing samples (instant when warm, ~1-2s on a cold mic open).
+    pub fn start(&self) -> AppResult<tokio::sync::oneshot::Receiver<AppResult<()>>> {
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         self.cmd_tx
-            .send(AudioCommand::Start)
-            .map_err(|_| AppError::Audio("Audio thread not running".into()))
+            .send(AudioCommand::Start(ready_tx))
+            .map_err(|_| AppError::Audio("Audio thread not running".into()))?;
+        Ok(ready_rx)
     }
 
     pub fn stop(&self) -> AppResult<Vec<f32>> {
@@ -117,12 +123,46 @@ impl CaptureState {
 /// is up. This stream used to be held for the whole process lifetime, which
 /// meant a machine that never slept once the user had dictated even once.
 ///
-/// Keep the stream warm for 90 seconds after a dictation, then release it so
-/// the Mac can still idle-sleep. Tearing down CoreAudio on every dictation
-/// forces 6 synchronous macOS TCC code-signature checks when reopening the
-/// mic, which can stall capture by 1-2 seconds and clip the start of speech.
-/// Keeping the stream warm also restores the 400 ms pre-roll ring buffer.
-const IDLE_STREAM_TIMEOUT: Duration = Duration::from_secs(90);
+/// Keep the mic stream warm for up to 15 minutes while the user is actively
+/// using their Mac so normal 2-10 minute gaps between dictations never hit
+/// macOS's 1.5-2.2s CoreAudio/TCC mic-reopen stall (and keep the 400 ms
+/// pre-roll buffer full). Once the user steps away (3 minutes without keyboard
+/// or mouse input) and at least 90 seconds have passed since the last
+/// dictation, drop the stream promptly so the Mac can still idle-sleep.
+const ACTIVE_IDLE_STREAM_TIMEOUT: Duration = Duration::from_secs(900);
+const AWAY_IDLE_STREAM_TIMEOUT: Duration = Duration::from_secs(90);
+const USER_INACTIVITY_RELEASE: Duration = Duration::from_secs(180);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+fn should_release_idle_stream(stream_idle: Duration, user_inactive: Option<Duration>) -> bool {
+    if stream_idle >= ACTIVE_IDLE_STREAM_TIMEOUT {
+        return true;
+    }
+    if stream_idle >= AWAY_IDLE_STREAM_TIMEOUT {
+        return match user_inactive {
+            Some(inactive) => inactive >= USER_INACTIVITY_RELEASE,
+            None => true,
+        };
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn user_inactivity_duration() -> Option<Duration> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
+    }
+    const HID_SYSTEM_STATE: i32 = 1;
+    const ANY_INPUT_EVENT: u32 = u32::MAX;
+    let secs = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, ANY_INPUT_EVENT) };
+    (secs.is_finite() && secs >= 0.0).then(|| Duration::from_secs_f64(secs))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn user_inactivity_duration() -> Option<Duration> {
+    None
+}
 
 /// Runs on a dedicated thread — owns the cpal stream (which is !Send on macOS).
 /// The stream is opened on the first `Start` and closed again after
@@ -145,25 +185,30 @@ fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
 
     loop {
         // With no stream open there's nothing to release, so block forever.
-        // With one open, wait only as long as the idle budget has left.
+        // With one open, wake periodically to check user activity and the
+        // active idle cap.
         let cmd = match idle_since {
             Some(since) => {
-                let remaining = IDLE_STREAM_TIMEOUT.saturating_sub(since.elapsed());
-                match cmd_rx.recv_timeout(remaining) {
+                let elapsed = since.elapsed();
+                let user_inactive = user_inactivity_duration();
+                if should_release_idle_stream(elapsed, user_inactive) {
+                    active_stream = None;
+                    state = None;
+                    active_device_name = None;
+                    stream_errored = None;
+                    idle_since = None;
+                    log::info!(
+                        "Audio stream closed after {}s idle (user inactive {:?}); microphone released",
+                        elapsed.as_secs(),
+                        user_inactive.map(|d| d.as_secs()),
+                    );
+                    continue;
+                }
+                let remaining = ACTIVE_IDLE_STREAM_TIMEOUT.saturating_sub(elapsed);
+                let wait = remaining.min(IDLE_POLL_INTERVAL);
+                match cmd_rx.recv_timeout(wait) {
                     Ok(cmd) => cmd,
-                    Err(RecvTimeoutError::Timeout) => {
-                        // Dropping the stream is what releases the device.
-                        active_stream = None;
-                        state = None;
-                        active_device_name = None;
-                        stream_errored = None;
-                        idle_since = None;
-                        log::info!(
-                            "Audio stream closed after {}s idle; microphone released",
-                            IDLE_STREAM_TIMEOUT.as_secs()
-                        );
-                        continue;
-                    }
+                    Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
@@ -174,7 +219,7 @@ fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
         };
 
         match cmd {
-            AudioCommand::Start => {
+            AudioCommand::Start(ready_tx) => {
                 idle_since = None;
                 open_error = None;
                 // Reopen if the kept-warm stream errored or the system default
@@ -206,6 +251,10 @@ fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
                             if let Err(e) = stream.play() {
                                 log::error!("Failed to play stream: {}", e);
                                 open_error = Some(e.to_string());
+                                let _ = ready_tx.send(Err(AppError::Audio(format!(
+                                    "Couldn't open the microphone: {}",
+                                    e
+                                ))));
                                 continue;
                             }
                             state = Some(new_state);
@@ -221,6 +270,7 @@ fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
                         Err(e) => {
                             log::error!("Failed to create input stream: {}", e);
                             open_error = Some(e.to_string());
+                            let _ = ready_tx.send(Err(e));
                             continue;
                         }
                     }
@@ -230,6 +280,7 @@ fn audio_thread_main(cmd_rx: mpsc::Receiver<AudioCommand>) {
                     let mut guard = s.lock().unwrap();
                     guard.begin_recording();
                 }
+                let _ = ready_tx.send(Ok(()));
                 log::info!("Recording started");
             }
             AudioCommand::Stop(result_tx) => {
@@ -419,5 +470,35 @@ mod tests {
         assert_eq!(captured[399], 499.0);
         assert_eq!(captured[400], 500.0);
         assert_eq!(captured[401], 501.0);
+    }
+
+    #[test]
+    fn idle_stream_stays_warm_while_user_is_active_and_releases_when_away() {
+        // Active user: stays warm through normal 2-10 min gaps between dictations.
+        assert!(!should_release_idle_stream(
+            Duration::from_secs(300),
+            Some(Duration::from_secs(5))
+        ));
+        assert!(!should_release_idle_stream(
+            Duration::from_secs(600),
+            Some(Duration::from_secs(60))
+        ));
+        // Hard upper cap: releases after 15 min without dictation even if active.
+        assert!(should_release_idle_stream(
+            Duration::from_secs(900),
+            Some(Duration::from_secs(0))
+        ));
+        // User stepped away (3+ min idle) and >= 90s since last dictation: releases so Mac sleeps.
+        assert!(should_release_idle_stream(
+            Duration::from_secs(90),
+            Some(Duration::from_secs(180))
+        ));
+        // Even if user was idle before, wait at least 90s after a dictation.
+        assert!(!should_release_idle_stream(
+            Duration::from_secs(60),
+            Some(Duration::from_secs(200))
+        ));
+        // Non-macOS fallback without HID activity query: releases at 90s.
+        assert!(should_release_idle_stream(Duration::from_secs(90), None));
     }
 }
